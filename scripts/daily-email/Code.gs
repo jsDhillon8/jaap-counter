@@ -14,8 +14,8 @@
  *
  * Run `setup` once. Deploy it as a web app so the unsubscribe links work.
  * `sendTestEmail` previews both emails to you without saving anything.
- * `refreshDashboard` (also in the Sheet's "Jaap Counter" menu) reformats the
- * tabs and rebuilds the dashboard on demand.
+ * `refreshSpreadsheet` (also in the Sheet's "Jaap Counter" menu) brings the
+ * whole Sheet up to date on demand; `refreshDashboard` does just the dashboard.
  * Setup steps: README.md.
  */
 
@@ -94,15 +94,32 @@ function setup() {
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu("Jaap Counter")
+    .addItem("Refresh everything", "refreshSpreadsheet")
     .addItem("Refresh dashboard", "refreshDashboard")
     .addItem("Send test email", "sendTestEmail")
     .addToUi();
 }
 
 /**
+ * Brings the whole Sheet up to date now: reads Firebase, updates the
+ * Subscribers tab (new sign-ups appear, cancelled ones go; "Last sent" is
+ * kept), formats every tab and rebuilds the Dashboard with live numbers.
+ * Safe to run any time: it sends no email and saves no snapshot, so the
+ * Daily and Snapshots history (and the emails' "since" numbers) are unchanged.
+ */
+function refreshSpreadsheet() {
+  const live = fetchLive_();
+  withLock_("Subscribers tab", () => {
+    const state = readSubscriberState_();
+    writeSubscriberState_(dedupeSubscriptions(live.subscriptions).map((sub) => subscriberRow_(sub, state.get(sub.id) || null)));
+  });
+  refreshDashboard_(live);
+  Logger.log(`Sheet refreshed: ${fmt_(live.total)} jaaps, ${live.users.length} people, ${live.subscriptions.length} subscription(s).`);
+}
+
+/**
  * Formats the Daily, Snapshots, Subscribers and Settings tabs and rebuilds the
- * Dashboard tab. Also runs after every morning report. Safe to run any time:
- * it reads Firebase only for the goal, and sends nothing.
+ * Dashboard tab with live numbers. Sends nothing.
  */
 function refreshDashboard() {
   refreshDashboard_(undefined);
@@ -150,7 +167,9 @@ function runDaily_({ test }) {
   const adminTo = test ? [me] : live.admins;
   const quiet = report.delta === 0 && !settings.sendWhenQuiet;
   if (adminTo.length && (!quiet || test)) {
-    sendMail_(adminTo.join(","), (test ? "[Test] " : "") + report.subject, renderEmail(report, CONFIG));
+    // Addressed to you, with the other admins in BCC, so no admin sees the others' addresses.
+    const bcc = adminTo.filter((email) => email.toLowerCase() !== me.toLowerCase());
+    sendMail_(me, (test ? "[Test] " : "") + report.subject, renderEmail(report, CONFIG), bcc);
   } else if (!adminTo.length) {
     Logger.log("No admins: add one on the admin dashboard.");
   }
@@ -169,7 +188,18 @@ function runDaily_({ test }) {
   history.push({ time: now, total: live.total, delta: report.delta, counts: new Map(live.users.map((u) => [u.key, u.count])) });
   pruneSnapshots_(now);
 
-  // 3. Subscriber emails
+  // 3. Subscriber emails. Locked so a manual refresh can't overwrite "Last sent" mid-run.
+  withLock_("Subscriber emails", () => sendSubscriberEmails_(live, history, now, unsubscribeUrl), 10 * 60 * 1000);
+
+  // 4. Dashboard. The emails have already gone out, so a problem here only gets logged.
+  try {
+    refreshDashboard_(live);
+  } catch (e) {
+    Logger.log(`Dashboard not updated: ${e.message}`);
+  }
+}
+
+function sendSubscriberEmails_(live, history, now, unsubscribeUrl) {
   const state = readSubscriberState_();
   const rows = [];
   for (const sub of dedupeSubscriptions(live.subscriptions)) {
@@ -185,20 +215,35 @@ function runDaily_({ test }) {
         sentAt = now;
       }
     }
-    rows.push([sub.id, sub.email, FREQUENCIES[sub.frequency] || sub.frequency, sub.nameKey || "", sub.createdAt ? new Date(sub.createdAt) : "", sentAt || ""]);
+    rows.push(subscriberRow_(sub, sentAt));
   }
   writeSubscriberState_(rows);
+}
 
-  // 4. Dashboard. The emails have already gone out, so a problem here only gets logged.
+/** One row of the Subscribers tab. */
+function subscriberRow_(sub, lastSent) {
+  return [sub.id, sub.email, FREQUENCIES[sub.frequency] || sub.frequency, sub.nameKey || "", sub.createdAt ? new Date(sub.createdAt) : "", lastSent || ""];
+}
+
+/**
+ * Runs `fn` holding the script lock, so the timers and manual refreshes can't
+ * write the same tab at once. Waits up to `waitMs`; throws if it can't get it.
+ */
+function withLock_(what, fn, waitMs) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(waitMs || 60 * 1000)) throw new Error(`${what}: another run is busy; try again in a minute.`);
   try {
-    refreshDashboard_(live);
-  } catch (e) {
-    Logger.log(`Dashboard not updated: ${e.message}`);
+    return fn();
+  } finally {
+    lock.releaseLock();
   }
 }
 
-function sendMail_(to, subject, htmlBody) {
-  MailApp.sendEmail({ to, subject, htmlBody, name: "Jaap Counter" });
+/** `bcc`: optional list of addresses that get a blind copy. */
+function sendMail_(to, subject, htmlBody, bcc) {
+  const message = { to, subject, htmlBody, name: "Jaap Counter" };
+  if (bcc && bcc.length) message.bcc = bcc.join(",");
+  MailApp.sendEmail(message);
 }
 
 function formatDate_(date, pattern) {
@@ -417,6 +462,7 @@ const DASH_DATA_COL = 11; // column K: the charts' data, to the right of the das
 const DASH_CHART_WIDTH = 490; // px; four 125 px columns
 const DASH_CHART_HEIGHT = 300;
 const DASH_PIE_COLORS = ["#d97706", "#b45309", "#f59e0b", "#92400e", "#fbbf24", "#78350f", "#fcd34d", "#a8a29e", "#57534e", "#fde68a"];
+const PACE_MIN_HOURS = 6; // no goal forecast until there's this much data
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 /** Formats the tabs and rebuilds the Dashboard. `live`: Firebase data if already read. */
@@ -573,7 +619,6 @@ function buildDashboardStats(daily, snapshots, live, subscriberCount, now) {
   const week = windowSum(7, 0);
   const prevWeek = windowSum(14, 7);
   const month = windowSum(30, 0);
-  const avgPerDay = month.reports ? month.sum / month.reports : 0;
   const weekChange = prevWeek.reports && prevWeek.sum ? (week.sum - prevWeek.sum) / prevWeek.sum : null;
 
   const withDelta = daily.filter((r) => r.delta !== null);
@@ -590,6 +635,13 @@ function buildDashboardStats(daily, snapshots, live, subscriberCount, now) {
     }
   }
 
+  // Pace: jaaps per day of real time, from the oldest report in the last 30
+  // days up to now (live total when there is one). Null until there are
+  // PACE_MIN_HOURS of data, so one busy hour isn't stretched into a forecast.
+  const paceFrom = daily.find((r) => r.time.getTime() >= current.time.getTime() - 30 * DAY_MS) || latest;
+  const paceDays = (current.time.getTime() - paceFrom.time.getTime()) / DAY_MS;
+  const pace = paceDays * 24 >= PACE_MIN_HOURS ? Math.max(0, current.total - paceFrom.total) / paceDays : null;
+
   const goal = live ? live.goal : null;
   let goalInfo = null;
   if (goal) {
@@ -598,7 +650,7 @@ function buildDashboardStats(daily, snapshots, live, subscriberCount, now) {
       goal,
       left,
       fraction: Math.min(1, current.total / goal),
-      eta: left > 0 && avgPerDay > 0 ? new Date(current.time.getTime() + Math.ceil(left / avgPerDay) * DAY_MS) : null,
+      eta: left > 0 && pace > 0 ? new Date(current.time.getTime() + Math.ceil(left / pace) * DAY_MS) : null,
     };
   }
 
@@ -629,7 +681,8 @@ function buildDashboardStats(daily, snapshots, live, subscriberCount, now) {
     week,
     weekChange,
     month,
-    avgPerDay,
+    pace,
+    paceDays,
     best,
     trend: withDelta.slice(-DASH_TREND_REPORTS),
     weekdays: byDay.map((d) => ({ day: d.day, average: d.n ? d.sum / d.n : 0 })),
@@ -645,15 +698,11 @@ function buildDashboardStats(daily, snapshots, live, subscriberCount, now) {
 
 function buildDashboard_(live) {
   // The hourly and morning runs can overlap; only one may rebuild at a time.
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(2 * 60 * 1000)) {
-    Logger.log("Dashboard: another refresh is running; skipped.");
-    return;
-  }
   try {
-    buildDashboardLocked_(live);
-  } finally {
-    lock.releaseLock();
+    withLock_("Dashboard", () => buildDashboardLocked_(live), 2 * 60 * 1000);
+  } catch (e) {
+    if (!/another run is busy/.test(e.message)) throw e;
+    Logger.log("Dashboard: another refresh is running; skipped.");
   }
 }
 
@@ -719,7 +768,7 @@ function buildDashboardLocked_(live) {
     sheet, 4, 5, "Last 7 days", s.week.sum,
     s.weekChange === null ? "no earlier week to compare" : `${s.weekChange >= 0 ? "▲" : "▼"} ${Math.abs(Math.round(s.weekChange * 100))}% vs the week before`,
   );
-  dashTile_(sheet, 4, 7, "Last 30 days", s.month.sum, `about ${fmt_(s.avgPerDay)} a day`);
+  dashTile_(sheet, 4, 7, "Last 30 days", s.month.sum, s.pace === null ? `pace after ${PACE_MIN_HOURS} hours of data` : `pace: about ${fmt_(s.pace)} a day`);
   dashTile_(sheet, 8, 1, "Best day", s.best ? s.best.delta : "–", s.best ? `report of ${formatDate_(s.best.time, "MMM d, yyyy")}` : "");
   dashTile_(sheet, 8, 3, "People", cur.people, `+${fmt_(s.week.newPeople)} new in the last 7 days`);
   dashTile_(sheet, 8, 5, cur.isLive ? "Active since last report" : "Active (last report)", cur.active, cur.people ? `${pctOf(cur.active, cur.people)} of everyone` : "");
@@ -731,7 +780,12 @@ function buildDashboardLocked_(live) {
   if (s.goal) {
     const g = s.goal;
     const pct = g.fraction * 100;
-    const pace = g.left === 0 ? "reached! 🎉" : g.eta ? `${fmt_(g.left)} to go · at the 30-day pace, reached around ${formatDate_(g.eta, "MMM d, yyyy")}` : `${fmt_(g.left)} to go`;
+    const pace =
+      g.left === 0
+        ? "reached! 🎉"
+        : g.eta
+          ? `${fmt_(g.left)} to go · at about ${fmt_(s.pace)} a day, reached around ${formatDate_(g.eta, "MMM d, yyyy")}`
+          : `${fmt_(g.left)} to go · forecast after ${PACE_MIN_HOURS} hours of data`;
     goalText.setValue(`Goal: ${fmt_(cur.total)} of ${fmt_(g.goal)} (${pct.toFixed(pct < 10 ? 1 : 0)}%) · ${pace}`);
     sheet
       .getRange("A13:H13")
@@ -948,9 +1002,9 @@ function buildUserReport(live, baseline, sub, labels) {
   const me = live.users.find((u) => u.key === sub.nameKey) || null;
   let mine = null;
   if (me) {
-    const rank = 1 + live.users.filter((u) => u.count > me.count).length;
     const was = baseline && baseline.counts ? baseline.counts.get(me.key) || 0 : null;
-    mine = { ...me, rank, since: was === null ? null : Math.max(0, me.count - was) };
+    // No rank: subscribers see their own numbers and the top 5, not their place.
+    mine = { ...me, since: was === null ? null : Math.max(0, me.count - was) };
   }
   const delta = baseline ? Math.max(0, live.total - baseline.total) : null;
   const period = FREQUENCY_TITLES[sub.frequency] || "";
@@ -1026,8 +1080,8 @@ function personCell_(p) {
   return `${esc_(p.name)}${org}`;
 }
 
-function stat_(label, value) {
-  return `<td width="33%" style="text-align:center;padding:12px 4px;background:${C.soft};border-radius:10px"><div style="font-size:20px;font-weight:700;color:${C.accentDark}">${value}</div><div style="font-size:12px;color:${C.muted};margin-top:2px">${label}</div></td>`;
+function stat_(label, value, width) {
+  return `<td width="${width || "33%"}" style="text-align:center;padding:12px 4px;background:${C.soft};border-radius:10px"><div style="font-size:20px;font-weight:700;color:${C.accentDark}">${value}</div><div style="font-size:12px;color:${C.muted};margin-top:2px">${label}</div></td>`;
 }
 
 function statsRow_(cells) {
@@ -1165,9 +1219,8 @@ function renderUserEmail(r, config, unsubscribeUrl, sub) {
       section_(
         `Your jaap · ${esc_(r.me.name)}`,
         `<table role="presentation" width="100%" cellspacing="6" cellpadding="0" style="margin:0 -6px"><tr>
-          ${stat_(r.labels.since ? `Since ${esc_(r.labels.since)}` : "Recently", r.me.since === null ? "–" : `+${fmt_(r.me.since)}`)}
-          ${stat_("Your total", fmt_(r.me.count))}
-          ${stat_("Your rank", `#${fmt_(r.me.rank)}<span style="font-size:12px;font-weight:500;color:${C.muted}"> of ${fmt_(r.peopleCount)}</span>`)}
+          ${stat_(r.labels.since ? `Since ${esc_(r.labels.since)}` : "Recently", r.me.since === null ? "–" : `+${fmt_(r.me.since)}`, "50%")}
+          ${stat_("Your total", fmt_(r.me.count), "50%")}
         </tr></table>`,
       ),
     );

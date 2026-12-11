@@ -299,7 +299,7 @@ function affiliationFields(saved: string): { choice: string; other: string } {
 }
 
 /**
- * Modal asking for first name (required), last name (optional) and
+ * Modal asking for first name and last name (both required) and
  * organization (required; "Other" asks for the name). Used on first visit
  * (can't be dismissed) and by "Edit" (can be cancelled). `onSubmit` may
  * throw; its message is shown.
@@ -327,7 +327,7 @@ function NamePrompt({ initial, canCancel, onSubmit, onCancel }: NamePromptProps)
 
   const isOther = choice === OTHER_AFFILIATION;
   const affiliation = isOther ? cleanName(other) : choice;
-  const ready = cleanName(firstName) !== "" && affiliation !== "";
+  const ready = cleanName(firstName) !== "" && cleanName(lastName) !== "" && affiliation !== "";
 
   const clearError = () => setError("");
 
@@ -394,7 +394,7 @@ function NamePrompt({ initial, canCancel, onSubmit, onCancel }: NamePromptProps)
             </div>
             <div>
               <label htmlFor="last-name" className={LABEL}>
-                Last name <span className="font-normal text-stone-400 dark:text-stone-500">(optional)</span>
+                Last name <span className="text-amber-600 dark:text-amber-500" aria-hidden="true">*</span>
               </label>
               <input
                 id="last-name"
@@ -404,6 +404,7 @@ function NamePrompt({ initial, canCancel, onSubmit, onCancel }: NamePromptProps)
                   setLastName(e.target.value);
                   clearError();
                 }}
+                required
                 autoComplete="family-name"
                 disabled={saving}
                 className={FIELD}

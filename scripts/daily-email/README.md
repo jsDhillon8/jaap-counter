@@ -1,14 +1,15 @@
 # Email reports
 
-A Google Apps Script, attached to a Google Sheet. Every morning (8–9 am Pacific) it:
+A Google Apps Script, attached to a Google Sheet. Every morning (6–7 am Pacific) it:
 
-1. **Emails every admin the full report:** the total, and jaaps since yesterday
+1. **Emails every admin the full report** (addressed to you, with the other admins
+   in BCC, so no one sees anyone else's address): the total, and jaaps since yesterday
    compared with the day before; active, new and total people; the goal; the top 10
    since the last report; totals by organization; new people; all-time leaders; and
    the number of email subscribers.
 2. **Emails each subscriber whose turn it is.** Subscribers sign up on the site and
    choose daily, every 3 days or weekly. Their email is shorter: the total and how
-   much it grew since their last email, their own jaaps, total and rank, goal
+   much it grew since their last email, their own jaaps and total (not their place), goal
    progress, and the top 5. Every one has an unsubscribe link.
 3. **Saves a snapshot** of everyone's count to the Sheet, which is used to work out
    the "since" numbers.
@@ -89,10 +90,14 @@ Done. The Sheet now has these tabs:
   paste the new `Code.gs`, save, then choose **`setup`** and click **Run**. That
   adds the hourly timer next to the morning one; your data and emails are
   unchanged.
-- **Refreshing the dashboard:** it updates itself every hour. To update it now,
-  use the **Jaap Counter → Refresh dashboard** menu in the Sheet (it appears after
-  you reload the Sheet), or run `refreshDashboard` in Apps Script. It sends no
-  email. The first time, Google may ask you to approve the script again.
+- **Refreshing the Sheet:** the dashboard updates itself every hour. To bring
+  everything up to date now, use **Jaap Counter → Refresh everything** in the Sheet
+  (the menu appears after you reload the Sheet), or run `refreshSpreadsheet` in
+  Apps Script. It updates the Subscribers tab with new sign-ups and cancellations,
+  reformats every tab and rebuilds the dashboard. **Refresh dashboard** does only
+  the dashboard. Neither sends email or saves a snapshot, so the daily history and
+  the emails' numbers are unaffected. The first time, Google may ask you to approve
+  the script again.
 - **"Last 7 days" and the daily charts** need a few mornings of reports before they
   fill in.
 
