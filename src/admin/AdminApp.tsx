@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import { SsaLogo, ThemeSwitch, useTheme } from "../components/shared.jsx";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
+import type { User } from "firebase/auth";
+import { SsaLogo, ThemeSwitch, useTheme } from "../components/shared.tsx";
 import {
   EMAIL_FREQUENCIES,
   PATHS,
@@ -10,30 +11,40 @@ import {
   setGoal,
   subscribe,
   toEmailKey,
-} from "../firebase.js";
-import { signInWithGoogle, signOutAdmin, watchAuth } from "../firebase-auth.js";
+  type Admins,
+  type SubscriptionRecord,
+  type Users,
+} from "../firebase.ts";
+import { errorCode, errorMessage } from "../errors.ts";
+import { signInWithGoogle, signOutAdmin, watchAuth } from "../firebase-auth.ts";
 
 const COUNTER_URL = import.meta.env.BASE_URL; // the main counter page
 const MAX_GOAL = 1_000_000_000; // must match database.rules.json
-const fmt = (n) => Number(n || 0).toLocaleString();
+const fmt = (n: number | null | undefined): string => Number(n || 0).toLocaleString();
 
 /* ------------------------------------------------------------------ */
 /* Data hooks                                                          */
 /* ------------------------------------------------------------------ */
 
 /** undefined while loading, then the signed-in user or null. */
-function useAuthUser() {
-  const [user, setUser] = useState(undefined);
+function useAuthUser(): User | null | undefined {
+  const [user, setUser] = useState<User | null | undefined>(undefined);
   useEffect(() => watchAuth(setUser), []);
   return user;
 }
 
+interface LiveState<T> {
+  /** undefined while loading or after an error; null if nothing is stored. */
+  value: T | null | undefined;
+  error: Error | null;
+}
+
 /** Live value at `path`; `error` is set if the rules refuse the read. */
-function useLive(path, enabled = true) {
-  const [state, setState] = useState({ value: undefined, error: null });
+function useLive<T>(path: string, enabled = true): LiveState<T> {
+  const [state, setState] = useState<LiveState<T>>({ value: undefined, error: null });
   useEffect(() => {
     if (!enabled || !db) return undefined;
-    return subscribe(
+    return subscribe<T>(
       path,
       (value) => setState({ value, error: null }),
       (error) => setState({ value: undefined, error }),
@@ -46,7 +57,7 @@ function useLive(path, enabled = true) {
 /* UI pieces                                                           */
 /* ------------------------------------------------------------------ */
 
-function Card({ title, children, footer }) {
+function Card({ title, children, footer }: { title: string; children: ReactNode; footer?: ReactNode }) {
   return (
     <section className="rounded-2xl border border-amber-100 bg-white p-5 shadow-sm dark:border-stone-800 dark:bg-stone-900">
       <h2 className="text-xs font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400">{title}</h2>
@@ -64,8 +75,8 @@ const inputClass =
   "min-w-0 flex-1 rounded-full border border-amber-300 bg-white px-4 py-2 text-stone-800 placeholder:text-stone-400 focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-400/40 dark:border-amber-700 dark:bg-stone-800 dark:text-stone-100 dark:placeholder:text-stone-500";
 
 /** Small success/error line that clears itself. */
-function useFlash() {
-  const [msg, setMsg] = useState(null);
+function useFlash(): readonly [ReactNode, (ok: boolean, text: string) => void] {
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   useEffect(() => {
     if (!msg) return undefined;
     const t = setTimeout(() => setMsg(null), 3500);
@@ -79,23 +90,29 @@ function useFlash() {
       {msg?.text}
     </p>
   );
-  return [node, (ok, text) => setMsg({ ok, text })];
+  return [node, (ok: boolean, text: string) => setMsg({ ok, text })] as const;
 }
 
-const errorText = (err) =>
-  /permission/i.test(err?.message || err?.code || "")
+const errorText = (err: unknown): string =>
+  /permission/i.test(errorMessage(err) || errorCode(err) || "")
     ? "Firebase refused that. Is this account still an admin?"
-    : err?.message || "Something went wrong.";
+    : errorMessage(err) || "Something went wrong.";
 
 /* ------------------------------------------------------------------ */
 /* Cards                                                               */
 /* ------------------------------------------------------------------ */
 
-function Overview({ total, users, subscriptions }) {
+interface OverviewProps {
+  total: number | null | undefined;
+  users: Users | null | undefined;
+  subscriptions: Record<string, SubscriptionRecord> | null | undefined;
+}
+
+function Overview({ total, users, subscriptions }: OverviewProps) {
   const people = users ? Object.keys(users).length : 0;
   const subs = subscriptions ? Object.values(subscriptions) : [];
   const byFreq = EMAIL_FREQUENCIES.map((f) => ({ ...f, n: subs.filter((s) => s.frequency === f.days).length }));
-  const stat = (label, value) => (
+  const stat = (label: string, value: string) => (
     <div className="rounded-xl bg-amber-50 p-3 text-center dark:bg-stone-800">
       <div className="text-xl font-bold tabular-nums text-amber-700 dark:text-amber-400">{value}</div>
       <div className="text-xs text-stone-500 dark:text-stone-400">{label}</div>
@@ -117,12 +134,12 @@ function Overview({ total, users, subscriptions }) {
   );
 }
 
-function GoalCard({ goal, total }) {
+function GoalCard({ goal, total }: { goal: number | null; total: number | null | undefined }) {
   const [value, setValue] = useState("");
   const [saving, setSaving] = useState(false);
   const [flashNode, flash] = useFlash();
 
-  const save = async (e) => {
+  const save = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const n = Number(value.replace(/[,\s]/g, ""));
     if (!Number.isInteger(n) || n < 1 || n > MAX_GOAL) {
@@ -197,7 +214,7 @@ function GoalCard({ goal, total }) {
 }
 
 /** "3 min ago", "2 days ago", or a date for anything older than a week. */
-function timeAgo(ms, now) {
+function timeAgo(ms: number, now: number): string {
   if (!ms) return "–";
   const mins = Math.round((now - ms) / 60000);
   if (mins < 1) return "just now";
@@ -212,15 +229,25 @@ function timeAgo(ms, now) {
 const ALL_ORGS = "__all__";
 const NO_ORG = "Not set";
 
+interface RankedUser {
+  key: string;
+  name: string;
+  org: string;
+  count: number;
+  updatedAt: number;
+  rank: number;
+}
+
 /** Users as a ranked list (shared ranks for ties). */
-function rankUsers(users) {
+function rankUsers(users: Users | null | undefined): RankedUser[] {
   const ranked = Object.entries(users || {})
-    .map(([key, u]) => ({
+    .map(([key, u]): RankedUser => ({
       key,
       name: typeof u?.name === "string" && u.name ? u.name : key,
       org: typeof u?.affiliation === "string" && u.affiliation ? u.affiliation : NO_ORG,
       count: Number(u?.count) || 0,
       updatedAt: Number(u?.updatedAt) || 0,
+      rank: 0,
     }))
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   ranked.forEach((p, i) => {
@@ -230,10 +257,16 @@ function rankUsers(users) {
 }
 
 /** Organizations ranked by total jaaps. */
-function OrgLeaderboardCard({ users, selected, onSelect }) {
+interface OrgLeaderboardCardProps {
+  users: Users | null | undefined;
+  selected: string;
+  onSelect: (org: string) => void;
+}
+
+function OrgLeaderboardCard({ users, selected, onSelect }: OrgLeaderboardCardProps) {
   const people = rankUsers(users);
   const grand = people.reduce((sum, p) => sum + p.count, 0);
-  const map = new Map();
+  const map = new Map<string, { name: string; people: number; total: number }>();
   for (const p of people) {
     const o = map.get(p.org) || { name: p.org, people: 0, total: 0 };
     o.people += 1;
@@ -292,7 +325,14 @@ function OrgLeaderboardCard({ users, selected, onSelect }) {
 }
 
 /** Everyone, ranked, with search and an organization filter. */
-function LeaderboardCard({ users, org, onOrgChange, cardRef }) {
+interface LeaderboardCardProps {
+  users: Users | null | undefined;
+  org: string;
+  onOrgChange: (org: string) => void;
+  cardRef: RefObject<HTMLDivElement | null>;
+}
+
+function LeaderboardCard({ users, org, onOrgChange, cardRef }: LeaderboardCardProps) {
   const [query, setQuery] = useState("");
   const [now] = useState(() => Date.now());
 
@@ -385,14 +425,15 @@ function LeaderboardCard({ users, org, onOrgChange, cardRef }) {
   );
 }
 
-function AdminsCard({ admins, myEmail }) {
+function AdminsCard({ admins, myEmail }: { admins: Admins | null | undefined; myEmail: string | null }) {
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [flashNode, flash] = useFlash();
   const myKey = toEmailKey(myEmail || "");
-  const keys = Object.keys(admins || {}).filter((k) => admins[k] === true).sort();
+  const list = admins ?? {};
+  const keys = Object.keys(list).filter((k) => list[k] === true).sort();
 
-  const add = async (e) => {
+  const add = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const clean = email.trim().toLowerCase();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(clean)) {
@@ -411,7 +452,7 @@ function AdminsCard({ admins, myEmail }) {
     }
   };
 
-  const remove = async (key) => {
+  const remove = async (key: string) => {
     if (!window.confirm(`Remove ${fromEmailKey(key)} as an admin?`)) return;
     setBusy(true);
     try {
@@ -482,13 +523,14 @@ function SignIn() {
     try {
       await signInWithGoogle();
     } catch (err) {
-      if (err?.code === "auth/popup-closed-by-user" || err?.code === "auth/cancelled-popup-request") return;
+      const code = errorCode(err);
+      if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") return;
       setError(
-        err?.code === "auth/popup-blocked"
+        code === "auth/popup-blocked"
           ? "Your browser blocked the sign-in window. Allow pop-ups for this site and try again."
-          : err?.code === "auth/unauthorized-domain"
+          : code === "auth/unauthorized-domain"
             ? "This website isn't allowed to sign in yet. Add it under Firebase → Authentication → Settings → Authorized domains."
-            : err?.message || "Couldn't sign in.",
+            : errorMessage(err) || "Couldn't sign in.",
       );
     } finally {
       setBusy(false);
@@ -505,17 +547,17 @@ function SignIn() {
   );
 }
 
-function Dashboard({ user }) {
-  const admins = useLive(PATHS.admins);
+function Dashboard({ user }: { user: User }) {
+  const admins = useLive<Admins>(PATHS.admins);
   const isAdmin = admins.value !== undefined && !admins.error;
   const denied = Boolean(admins.error);
-  const total = useLive(PATHS.globalCount, isAdmin);
-  const users = useLive(PATHS.users, isAdmin);
-  const goal = useLive(PATHS.goal, isAdmin);
-  const subscriptions = useLive(PATHS.subscriptions, isAdmin);
+  const total = useLive<number>(PATHS.globalCount, isAdmin);
+  const users = useLive<Users>(PATHS.users, isAdmin);
+  const goal = useLive<number>(PATHS.goal, isAdmin);
+  const subscriptions = useLive<Record<string, SubscriptionRecord>>(PATHS.subscriptions, isAdmin);
   const [orgFilter, setOrgFilter] = useState(ALL_ORGS);
-  const leaderboardRef = useRef(null);
-  const pickOrg = (org) => {
+  const leaderboardRef = useRef<HTMLDivElement>(null);
+  const pickOrg = (org: string) => {
     setOrgFilter(org);
     if (org !== ALL_ORGS) leaderboardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };

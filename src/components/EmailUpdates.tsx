@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   EMAIL_FREQUENCIES,
   createSubscription,
@@ -6,14 +6,25 @@ import {
   deleteSubscription,
   newSubscriptionId,
   updateSubscription,
-} from "../firebase.js";
-import { storage } from "./shared.jsx";
+} from "../firebase.ts";
+import { errorCode, errorMessage } from "../errors.ts";
+import { storage } from "./shared.tsx";
 
-const STORAGE_KEY = "jaap.emailUpdates"; // { id, email, frequency, nameKey }
+const STORAGE_KEY = "jaap.emailUpdates";
+
+/** This device's subscription, as saved in localStorage. */
+interface SavedSubscription {
+  id: string;
+  email: string;
+  frequency: number;
+  nameKey: string | null;
+}
+
+type Message = { ok: boolean; text: string };
 const DEFAULT_FREQUENCY = 7;
 const EMAIL_PATTERN = /^[^@\s]+@[^@\s]+\.[^@\s.]+$/; // same as database.rules.json
 
-function readSaved() {
+function readSaved(): SavedSubscription | null {
   try {
     const v = JSON.parse(storage.get(STORAGE_KEY) || "null");
     return v && typeof v.id === "string" && typeof v.email === "string" ? v : null;
@@ -22,7 +33,7 @@ function readSaved() {
   }
 }
 
-function save(sub) {
+function save(sub: SavedSubscription | null): void {
   if (sub) storage.set(STORAGE_KEY, JSON.stringify(sub));
   else {
     try {
@@ -33,13 +44,20 @@ function save(sub) {
   }
 }
 
-const PHRASES = { 1: "a daily update", 3: "an update every 3 days", 7: "a weekly update" };
-const phraseFor = (days) => PHRASES[days] ?? "updates";
+const PHRASES: Record<number, string> = { 1: "a daily update", 3: "an update every 3 days", 7: "a weekly update" };
+const phraseFor = (days: number): string => PHRASES[days] ?? "updates";
 
 /** The record is gone (e.g. cancelled from an email link) if a change is refused. */
-const isGone = (err) => /permission/i.test(err?.message || err?.code || "");
+const isGone = (err: unknown): boolean => /permission/i.test(errorMessage(err) || errorCode(err) || "");
 
-function FrequencySelect({ id, value, onChange, disabled }) {
+interface FrequencySelectProps {
+  id: string;
+  value: number;
+  onChange: (days: number) => void;
+  disabled: boolean;
+}
+
+function FrequencySelect({ id, value, onChange, disabled }: FrequencySelectProps) {
   return (
     <div className="relative">
       <select
@@ -72,23 +90,23 @@ function FrequencySelect({ id, value, onChange, disabled }) {
  * is private in Firebase; this device remembers its random id so it can
  * change or cancel it. Every email also carries an unsubscribe link.
  */
-export default function EmailUpdates({ nameKey }) {
+export default function EmailUpdates({ nameKey }: { nameKey: string | null }) {
   const [sub, setSub] = useState(readSaved);
   const [email, setEmail] = useState("");
   const [frequency, setFrequency] = useState(DEFAULT_FREQUENCY);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState(null); // { ok, text }
-  const timerRef = useRef(null);
+  const [message, setMessage] = useState<Message | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   useEffect(() => () => clearTimeout(timerRef.current), []);
 
-  const flash = (ok, text) => {
+  const flash = (ok: boolean, text: string) => {
     clearTimeout(timerRef.current);
     setMessage({ ok, text });
     timerRef.current = setTimeout(() => setMessage(null), 4000);
   };
 
-  const forget = (text) => {
+  const forget = (text: string) => {
     save(null);
     setSub(null);
     flash(false, text);
@@ -100,7 +118,7 @@ export default function EmailUpdates({ nameKey }) {
     if (!db || !sub || !nameKey || sub.nameKey === nameKey) return;
     updateSubscription(sub.id, { nameKey })
       .then(() => {
-        const next = { ...sub, nameKey };
+        const next: SavedSubscription = { ...sub, nameKey };
         save(next);
         setSub(next);
       })
@@ -110,7 +128,7 @@ export default function EmailUpdates({ nameKey }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nameKey, sub]);
 
-  const subscribeNow = async (e) => {
+  const subscribeNow = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const clean = email.trim();
     if (!EMAIL_PATTERN.test(clean) || clean.length > 100) {
@@ -121,35 +139,37 @@ export default function EmailUpdates({ nameKey }) {
     const id = newSubscriptionId();
     try {
       await createSubscription(id, { email: clean, frequency, nameKey });
-      const next = { id, email: clean, frequency, nameKey: nameKey || null };
+      const next: SavedSubscription = { id, email: clean, frequency, nameKey: nameKey || null };
       save(next);
       setSub(next);
       setEmail("");
       flash(true, "Subscribed! Your first update comes with the next morning's emails.");
     } catch (err) {
-      flash(false, `Couldn't subscribe: ${err?.message || "unknown error"}`);
+      flash(false, `Couldn't subscribe: ${errorMessage(err) || "unknown error"}`);
     } finally {
       setBusy(false);
     }
   };
 
-  const changeFrequency = async (days) => {
+  const changeFrequency = async (days: number) => {
+    if (!sub) return;
     setBusy(true);
     try {
       await updateSubscription(sub.id, { frequency: days });
-      const next = { ...sub, frequency: days };
+      const next: SavedSubscription = { ...sub, frequency: days };
       save(next);
       setSub(next);
       flash(true, `You'll now get ${phraseFor(days)}.`);
     } catch (err) {
       if (isGone(err)) forget("Your email updates were cancelled from an email link. You can subscribe again.");
-      else flash(false, `Couldn't save: ${err?.message || "unknown error"}`);
+      else flash(false, `Couldn't save: ${errorMessage(err) || "unknown error"}`);
     } finally {
       setBusy(false);
     }
   };
 
   const unsubscribe = async () => {
+    if (!sub) return;
     setBusy(true);
     try {
       await deleteSubscription(sub.id);
@@ -157,7 +177,7 @@ export default function EmailUpdates({ nameKey }) {
       setSub(null);
       flash(true, "Unsubscribed. You won't get any more emails.");
     } catch (err) {
-      flash(false, `Couldn't unsubscribe: ${err?.message || "unknown error"}`);
+      flash(false, `Couldn't unsubscribe: ${errorMessage(err) || "unknown error"}`);
     } finally {
       setBusy(false);
     }

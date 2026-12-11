@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 
 /**
  * Clip loaded on start (served from /public). Set to "" to start with the
@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 const DEFAULT_AUDIO_URL = `${import.meta.env.BASE_URL}audio/chaupai-sahib.m4a`;
 const DEFAULT_AUDIO_TITLE = "Chaupai Sahib · Gursevak Daasre";
 
-const formatTime = (seconds) => {
+const formatTime = (seconds: number): string => {
   if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
   const m = Math.floor(seconds / 60);
   const s = Math.floor(seconds % 60);
@@ -27,9 +27,9 @@ const formatTime = (seconds) => {
  * and disarmed the moment it is counted, so one pass can count at most once.
  * The progress bar is display-only, so a pass can't be skipped to the end.
  */
-export default function AudioPlayer({ onLoopComplete }) {
-  const audioRef = useRef(null);
-  const objectUrlRef = useRef(null);
+export default function AudioPlayer({ onLoopComplete }: { onLoopComplete: () => void }) {
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const objectUrlRef = useRef<string | null>(null);
   const armedRef = useRef(false);
   const loopRef = useRef(true);
   const onLoopCompleteRef = useRef(onLoopComplete);
@@ -61,7 +61,7 @@ export default function AudioPlayer({ onLoopComplete }) {
   // Smooth progress while playing (timeupdate alone is too choppy).
   useEffect(() => {
     if (!isPlaying) return;
-    let frame;
+    let frame = 0;
     const tick = () => {
       const audio = audioRef.current;
       if (audio) setCurrentTime(audio.currentTime);
@@ -78,7 +78,7 @@ export default function AudioPlayer({ onLoopComplete }) {
       setError("");
       await audio.play();
     } catch (err) {
-      if (err?.name !== "AbortError") setError("Couldn't play this file.");
+      if (!(err instanceof Error && err.name === "AbortError")) setError("Couldn't play this file.");
     }
   }, []);
 
@@ -90,7 +90,7 @@ export default function AudioPlayer({ onLoopComplete }) {
   };
 
   /** Swap the clip. `objectUrl` is set only for uploaded files. */
-  const loadSource = (url, name, objectUrl = null) => {
+  const loadSource = (url: string, name: string, objectUrl: string | null = null) => {
     audioRef.current?.pause();
     if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
     objectUrlRef.current = objectUrl;
@@ -107,7 +107,7 @@ export default function AudioPlayer({ onLoopComplete }) {
     setError("");
   };
 
-  const handleFileChange = (e) => {
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = ""; // allow re-picking the same file later
     if (!file) return;
@@ -269,7 +269,7 @@ export default function AudioPlayer({ onLoopComplete }) {
   );
 }
 
-function LoopSwitch({ checked, onChange }) {
+function LoopSwitch({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
   return (
     <div className="flex items-center justify-between">
       <span id="loop-label" className="text-sm text-stone-600 dark:text-stone-300">

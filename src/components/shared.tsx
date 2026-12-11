@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
 
+export type Theme = "light" | "dark";
+
 /* Pieces shared by the counter page and the admin page. */
 
 /** localStorage that never throws (private mode, storage disabled, etc.). */
 export const storage = {
-  get(key) {
+  get(key: string): string | null {
     try {
       return localStorage.getItem(key);
     } catch {
       return null; // storage unavailable (private mode, etc.)
     }
   },
-  set(key, value) {
+  set(key: string, value: string): void {
     try {
       localStorage.setItem(key, value);
     } catch {
@@ -21,16 +23,16 @@ export const storage = {
 };
 
 const THEME_STORAGE_KEY = "jaap.theme";
-const THEME_COLORS = { light: "#FAF7F2", dark: "#22170f" };
-const darkQuery = () => window.matchMedia("(prefers-color-scheme: dark)");
+const THEME_COLORS: Record<Theme, string> = { light: "#FAF7F2", dark: "#22170f" };
+const darkQuery = (): MediaQueryList => window.matchMedia("(prefers-color-scheme: dark)");
 
 /**
  * Light/dark theme. Follows the system setting until the user flips the
  * switch; after that their choice is saved. index.html applies the same logic
  * before first paint, so there's no flash on load.
  */
-export function useTheme() {
-  const [saved, setSaved] = useState(() => {
+export function useTheme(): { theme: Theme; toggleTheme: () => void } {
+  const [saved, setSaved] = useState<Theme | null>(() => {
     const v = storage.get(THEME_STORAGE_KEY);
     return v === "light" || v === "dark" ? v : null;
   });
@@ -38,12 +40,12 @@ export function useTheme() {
 
   useEffect(() => {
     const mq = darkQuery();
-    const onChange = (e) => setSystemDark(e.matches);
+    const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
   }, []);
 
-  const theme = saved ?? (systemDark ? "dark" : "light");
+  const theme: Theme = saved ?? (systemDark ? "dark" : "light");
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
@@ -51,7 +53,7 @@ export function useTheme() {
   }, [theme]);
 
   const toggleTheme = useCallback(() => {
-    const next = theme === "dark" ? "light" : "dark";
+    const next: Theme = theme === "dark" ? "light" : "dark";
     storage.set(THEME_STORAGE_KEY, next);
     setSaved(next);
   }, [theme]);
@@ -59,7 +61,7 @@ export function useTheme() {
   return { theme, toggleTheme };
 }
 
-export function ThemeSwitch({ theme, onToggle }) {
+export function ThemeSwitch({ theme, onToggle }: { theme: Theme; onToggle: () => void }) {
   const isDark = theme === "dark";
   return (
     <button
@@ -104,6 +106,6 @@ function MoonIcon() {
 const LOGO_URL = `${import.meta.env.BASE_URL}icon-192.png`;
 
 /** SFU SSA logo (black art in a white circle), same in both themes. */
-export function SsaLogo({ className = "" }) {
+export function SsaLogo({ className = "" }: { className?: string }) {
   return <img src={LOGO_URL} alt="SFU SSA logo" width={192} height={192} className={className} />;
 }

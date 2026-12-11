@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type PointerEvent } from "react";
 
 const SIZE = 224; // px, viewBox units
 const CENTER = SIZE / 2;
@@ -20,8 +20,8 @@ const TICK_DEG = 30;
 // <input type="checkbox" switch> plays a system haptic. Keep one hidden.
 // iOS only allows this during a tap or finger lift, never mid-slide, so on
 // iPhone the wheel buzzes once on lift after a counted jaap.
-let iosSwitchLabel = null;
-function iosHapticTap() {
+let iosSwitchLabel: HTMLLabelElement | null = null;
+function iosHapticTap(): void {
   if (typeof document === "undefined") return;
   if (!iosSwitchLabel) {
     iosSwitchLabel = document.createElement("label");
@@ -41,12 +41,12 @@ function iosHapticTap() {
 const canVibrate = typeof navigator !== "undefined" && typeof navigator.vibrate === "function";
 
 /** Android etc.: light tick while turning, or a firmer pulse per jaap. */
-function haptic(kind) {
+function haptic(kind: "tick" | "complete"): void {
   if (canVibrate) navigator.vibrate(kind === "complete" ? [30, 40, 30] : 6);
 }
 
 /** Pointer angle around the wheel centre: 0° at the top, clockwise. */
-function angleOf(e, el) {
+function angleOf(e: { clientX: number; clientY: number }, el: Element): number {
   const r = el.getBoundingClientRect();
   const x = e.clientX - (r.left + r.width / 2);
   const y = e.clientY - (r.top + r.height / 2);
@@ -59,28 +59,43 @@ function angleOf(e, el) {
  * hard to count by accident. Letting go part-way unwinds the dot back to the
  * top. Calls `onComplete` once per full turn.
  */
-export default function JaapWheel({ onComplete, pulsing = false }) {
-  const svgRef = useRef(null);
-  const dragRef = useRef(null); // { lastAngle, degrees, lastTick, counted }
+interface DragState {
+  lastAngle: number;
+  degrees: number;
+  lastTick: number;
+  counted: boolean;
+}
+
+interface JaapWheelProps {
+  onComplete?: () => void;
+  pulsing?: boolean;
+}
+
+export default function JaapWheel({ onComplete, pulsing = false }: JaapWheelProps) {
+  const svgRef = useRef<SVGSVGElement>(null);
+  const dragRef = useRef<DragState | null>(null);
   const [degrees, setDegrees] = useState(0); // 0–360 progress of current turn
   const [dragging, setDragging] = useState(false);
 
-  const startDrag = (e) => {
+  const startDrag = (e: PointerEvent<SVGCircleElement>) => {
+    const svg = svgRef.current;
+    if (!svg) return;
     e.preventDefault();
     try {
       e.currentTarget.setPointerCapture(e.pointerId); // keep tracking outside the dot
     } catch {
       /* pointer already gone */
     }
-    dragRef.current = { lastAngle: angleOf(e, svgRef.current), degrees: 0, lastTick: 0, counted: false };
+    dragRef.current = { lastAngle: angleOf(e, svg), degrees: 0, lastTick: 0, counted: false };
     haptic("tick");
     setDragging(true);
   };
 
-  const moveDrag = (e) => {
+  const moveDrag = (e: PointerEvent<SVGCircleElement>) => {
     const drag = dragRef.current;
-    if (!drag) return;
-    const angle = angleOf(e, svgRef.current);
+    const svg = svgRef.current;
+    if (!drag || !svg) return;
+    const angle = angleOf(e, svg);
     let step = angle - drag.lastAngle;
     if (step > 180) step -= 360;
     if (step < -180) step += 360;

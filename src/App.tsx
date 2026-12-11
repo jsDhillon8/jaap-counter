@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import AudioPlayer from "./components/AudioPlayer.jsx";
-import EmailUpdates from "./components/EmailUpdates.jsx";
-import JaapWheel from "./components/JaapWheel.jsx";
-import Leaderboard from "./components/Leaderboard.jsx";
-import { SsaLogo, ThemeSwitch, storage, useTheme } from "./components/shared.jsx";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import AudioPlayer from "./components/AudioPlayer.tsx";
+import EmailUpdates from "./components/EmailUpdates.tsx";
+import JaapWheel from "./components/JaapWheel.tsx";
+import Leaderboard from "./components/Leaderboard.tsx";
+import { SsaLogo, ThemeSwitch, storage, useTheme, type Theme } from "./components/shared.tsx";
+import { errorMessage } from "./errors.ts";
 import {
   PATHS,
   MAX_JAAPS_PER_WRITE,
@@ -14,7 +15,8 @@ import {
   isUsableNameKey,
   subscribe,
   toNameKey,
-} from "./firebase.js";
+  type Users,
+} from "./firebase.ts";
 
 /* Config*/
 
@@ -33,17 +35,40 @@ const STORAGE_KEYS = {
   affiliation: "jaap.affiliation",
   displayName: "jaap.displayName",
   nameKey: "jaap.nameKey",
-};
+} as const;
+
+/** What the name prompt asks for. */
+interface NameInput {
+  firstName: string;
+  lastName: string;
+  affiliation: string;
+}
+
+/** A complete profile, as saved in this browser. */
+interface Profile extends NameInput {
+  displayName: string;
+  nameKey: string;
+}
+
+/** The saved profile; `nameKey` is null until it is complete. */
+interface Identity extends NameInput {
+  displayName: string;
+  nameKey: string | null;
+  complete: boolean;
+}
+
+type SyncStatus = "live" | "connecting" | "offline";
 
 // manual = Spacebar (double-press cooldown); the others are deliberate.
-const JAAP_SOURCE = { manual: "manual", wheel: "wheel", audio: "audio", bulk: "bulk" };
+const JAAP_SOURCE = { manual: "manual", wheel: "wheel", audio: "audio", bulk: "bulk" } as const;
+type JaapSource = (typeof JAAP_SOURCE)[keyof typeof JAAP_SOURCE];
 
-const formatCount = (n) => n.toLocaleString();
+const formatCount = (n: number): string => n.toLocaleString();
 
-const withTimeout = (promise, ms, message) =>
+const withTimeout = <T,>(promise: Promise<T>, ms: number, message: string): Promise<T> =>
   Promise.race([
     promise,
-    new Promise((_, reject) => setTimeout(() => reject(new Error(message)), ms)),
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error(message)), ms)),
   ]);
 
 /* ------------------------------------------------------------------ */
@@ -51,14 +76,14 @@ const withTimeout = (promise, ms, message) =>
 /* ------------------------------------------------------------------ */
 
 /** "First Last" (or just "First"), trimmed and single-spaced. */
-const toDisplayName = (firstName, lastName) => cleanName(`${firstName} ${lastName}`);
+const toDisplayName = (firstName: string, lastName: string): string => cleanName(`${firstName} ${lastName}`);
 
 /**
  * Profile saved in this browser. `complete` is false until first name and
  * affiliation have been given; older versions saved only a display name, so
  * that is split into first/last to prefill the prompt.
  */
-function readStoredIdentity() {
+function readStoredIdentity(): Identity {
   const displayName = storage.get(STORAGE_KEYS.displayName) ?? "";
   const nameKey = storage.get(STORAGE_KEYS.nameKey) ?? "";
   let firstName = storage.get(STORAGE_KEYS.firstName);
@@ -85,8 +110,8 @@ function readStoredIdentity() {
 function useIdentity() {
   const [identity, setIdentityState] = useState(readStoredIdentity);
 
-  const setIdentity = useCallback((profile) => {
-    for (const field of ["firstName", "lastName", "affiliation", "displayName", "nameKey"]) {
+  const setIdentity = useCallback((profile: Profile) => {
+    for (const field of ["firstName", "lastName", "affiliation", "displayName", "nameKey"] as const) {
       storage.set(STORAGE_KEYS[field], profile[field]);
     }
     setIdentityState({ ...profile, complete: true });
@@ -98,19 +123,19 @@ function useIdentity() {
 /** Live /globalCount, /users and connection state from Firebase. */
 function useLiveData() {
   const [globalCount, setGlobalCount] = useState(0);
-  const [users, setUsers] = useState(null);
+  const [users, setUsers] = useState<Users | null>(null);
   const [usersLoaded, setUsersLoaded] = useState(false);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     if (!db) return;
-    const onError = (err) => setError(err?.message || "Couldn't read from Firebase.");
+    const onError = (err: Error) => setError(err.message || "Couldn't read from Firebase.");
 
     const unsubs = [
-      subscribe(PATHS.connected, (v) => setConnected(v === true)),
-      subscribe(PATHS.globalCount, (v) => setGlobalCount(Number(v) || 0), onError),
-      subscribe(
+      subscribe<boolean>(PATHS.connected, (v) => setConnected(v === true)),
+      subscribe<number>(PATHS.globalCount, (v) => setGlobalCount(Number(v) || 0), onError),
+      subscribe<Users>(
         PATHS.users,
         (v) => {
           setUsers(v);
@@ -134,7 +159,7 @@ function useTapGate({ cooldownMs = TAP_COOLDOWN_MS } = {}) {
   const lastManualTapRef = useRef(-Infinity);
 
   return useCallback(
-    (source) => {
+    (source: JaapSource) => {
       if (source !== JAAP_SOURCE.manual) return true;
       const now = performance.now();
       if (now - lastManualTapRef.current < cooldownMs) return false;
@@ -146,8 +171,8 @@ function useTapGate({ cooldownMs = TAP_COOLDOWN_MS } = {}) {
 }
 
 /** Elements where Spacebar should keep its native meaning. */
-function isTypingOrControlTarget(el) {
-  if (!el || !(el instanceof HTMLElement)) return false;
+function isTypingOrControlTarget(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
   if (el.isContentEditable) return true;
   // Buttons already fire `click` on Space natively; handling it here too
   // would double-count when the +1 button has focus.
@@ -155,7 +180,7 @@ function isTypingOrControlTarget(el) {
 }
 
 /** Calls `onPress` on Spacebar anywhere on the page, unless typing/disabled. */
-function useSpacebar(onPress, enabled = true) {
+function useSpacebar(onPress: () => void, enabled = true): void {
   const handlerRef = useRef(onPress);
   const enabledRef = useRef(enabled);
   useEffect(() => {
@@ -164,7 +189,7 @@ function useSpacebar(onPress, enabled = true) {
   }, [onPress, enabled]);
 
   useEffect(() => {
-    const onKeyDown = (e) => {
+    const onKeyDown = (e: KeyboardEvent) => {
       if (e.code !== "Space" && e.key !== " ") return;
       if (!enabledRef.current) return;
       if (e.repeat) return; // holding Space shouldn't auto-fire
@@ -180,9 +205,9 @@ function useSpacebar(onPress, enabled = true) {
 }
 
 /** Short-lived boolean for press feedback; re-triggerable. */
-function usePulse(durationMs = PULSE_MS) {
+function usePulse(durationMs = PULSE_MS): readonly [boolean, () => void] {
   const [active, setActive] = useState(false);
-  const timerRef = useRef(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const trigger = useCallback(() => {
     clearTimeout(timerRef.current);
@@ -192,14 +217,20 @@ function usePulse(durationMs = PULSE_MS) {
 
   useEffect(() => () => clearTimeout(timerRef.current), []);
 
-  return [active, trigger];
+  return [active, trigger] as const;
 }
 
 /* ------------------------------------------------------------------ */
 /* Components                                                          */
 /* ------------------------------------------------------------------ */
 
-function Header({ status, theme, onToggleTheme }) {
+interface HeaderProps {
+  status: SyncStatus;
+  theme: Theme;
+  onToggleTheme: () => void;
+}
+
+function Header({ status, theme, onToggleTheme }: HeaderProps) {
   return (
     <header className="relative flex flex-col items-center gap-2 text-center">
       <div className="absolute left-0 top-0">
@@ -217,13 +248,13 @@ function Header({ status, theme, onToggleTheme }) {
   );
 }
 
-const SYNC_STYLES = {
+const SYNC_STYLES: Record<SyncStatus, { label: string; dot: string; text: string }> = {
   live: { label: "Live Synced", dot: "bg-emerald-500", text: "text-emerald-700 dark:text-emerald-400" },
   connecting: { label: "Connecting…", dot: "bg-amber-400 animate-pulse", text: "text-stone-500 dark:text-stone-400" },
   offline: { label: "Not connected", dot: "bg-stone-300 dark:bg-stone-600", text: "text-stone-500 dark:text-stone-400" },
 };
 
-function SyncBadge({ status }) {
+function SyncBadge({ status }: { status: SyncStatus }) {
   const s = SYNC_STYLES[status];
   return (
     <span
@@ -246,7 +277,7 @@ function SetupNotice() {
   );
 }
 
-function ErrorNotice({ message }) {
+function ErrorNotice({ message }: { message: string }) {
   return (
     <p role="alert" className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
       {message}
@@ -259,7 +290,7 @@ const FIELD =
 const LABEL = "mb-1.5 block text-sm font-medium text-stone-700 dark:text-stone-300";
 
 /** Split a saved affiliation into the dropdown choice + "Other" text. */
-function affiliationFields(saved) {
+function affiliationFields(saved: string): { choice: string; other: string } {
   if (!saved) return { choice: "", other: "" };
   // Case-insensitive, so older spellings (e.g. "CAP U") map to today's list.
   const listed = AFFILIATIONS.find((a) => a.toLowerCase() === saved.toLowerCase());
@@ -273,15 +304,22 @@ function affiliationFields(saved) {
  * (can't be dismissed) and by "Edit" (can be cancelled). `onSubmit` may
  * throw; its message is shown.
  */
-function NamePrompt({ initial, canCancel, onSubmit, onCancel }) {
+interface NamePromptProps {
+  initial: NameInput;
+  canCancel: boolean;
+  onSubmit: (input: NameInput) => Promise<void>;
+  onCancel: () => void;
+}
+
+function NamePrompt({ initial, canCancel, onSubmit, onCancel }: NamePromptProps) {
   const [firstName, setFirstName] = useState(initial.firstName ?? "");
   const [lastName, setLastName] = useState(initial.lastName ?? "");
   const [choice, setChoice] = useState(() => affiliationFields(initial.affiliation).choice);
   const [other, setOther] = useState(() => affiliationFields(initial.affiliation).other);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const firstRef = useRef(null);
-  const otherRef = useRef(null);
+  const firstRef = useRef<HTMLInputElement>(null);
+  const otherRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     firstRef.current?.select();
@@ -293,7 +331,7 @@ function NamePrompt({ initial, canCancel, onSubmit, onCancel }) {
 
   const clearError = () => setError("");
 
-  const submit = async (e) => {
+  const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!ready || saving) return;
     const first = cleanName(firstName);
@@ -307,7 +345,7 @@ function NamePrompt({ initial, canCancel, onSubmit, onCancel }) {
     try {
       await onSubmit({ firstName: first, lastName: last, affiliation });
     } catch (err) {
-      setError(err?.message || "Something went wrong. Please try again.");
+      setError(errorMessage(err) || "Something went wrong. Please try again.");
       setSaving(false);
     }
   };
@@ -476,7 +514,7 @@ function ChevronIcon() {
   );
 }
 
-function NameBar({ name, affiliation, onEdit }) {
+function NameBar({ name, affiliation, onEdit }: { name: string; affiliation: string; onEdit: () => void }) {
   return (
     <div className="flex items-center justify-between gap-3">
       <p className="min-w-0 truncate text-sm text-stone-500 dark:text-stone-400">
@@ -498,7 +536,7 @@ function NameBar({ name, affiliation, onEdit }) {
   );
 }
 
-function UniversalCount({ value }) {
+function UniversalCount({ value }: { value: number }) {
   return (
     <section aria-labelledby="universal-label" className="text-center">
       <h2
@@ -517,7 +555,7 @@ function UniversalCount({ value }) {
   );
 }
 
-function SessionCount({ value }) {
+function SessionCount({ value }: { value: number }) {
   return (
     <section
       aria-labelledby="session-label"
@@ -534,20 +572,20 @@ function SessionCount({ value }) {
 }
 
 /** Add several jaaps at once (e.g. a mala of 108 done offline). */
-function BulkAdd({ onAdd }) {
+function BulkAdd({ onAdd }: { onAdd: (amount: number) => void }) {
   const [value, setValue] = useState("");
-  const [message, setMessage] = useState(null); // { ok: boolean, text: string }
-  const timerRef = useRef(null);
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   useEffect(() => () => clearTimeout(timerRef.current), []);
 
-  const flash = (ok, text) => {
+  const flash = (ok: boolean, text: string) => {
     clearTimeout(timerRef.current);
     setMessage({ ok, text });
     timerRef.current = setTimeout(() => setMessage(null), 3000);
   };
 
-  const submit = (e) => {
+  const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const amount = Number(value);
     if (!Number.isInteger(amount) || amount < 1 || amount > MAX_JAAPS_PER_WRITE) {
@@ -647,7 +685,7 @@ export default function App() {
 
   // The one jaap handler: wheel, Spacebar, audio loops and bulk adds all land here.
   const addJaap = useCallback(
-    (source, amount = 1) => {
+    (source: JaapSource, amount = 1) => {
       const { displayName: name, nameKey: key, affiliation: group } = identityRef.current;
       if (!key) return; // no name yet → nothing to credit
       if (!acceptTap(source)) return;
@@ -657,7 +695,7 @@ export default function App() {
 
       if (db) {
         addJaapToDb(key, name, group, amount).catch((err) =>
-          setWriteError(`Couldn't save your jaap: ${err?.message || "unknown error"}`),
+          setWriteError(`Couldn't save your jaap: ${errorMessage(err) || "unknown error"}`),
         );
       }
     },
@@ -666,12 +704,12 @@ export default function App() {
 
   const handleManualTap = useCallback(() => addJaap(JAAP_SOURCE.manual), [addJaap]);
   const handleWheelTurn = useCallback(() => addJaap(JAAP_SOURCE.wheel), [addJaap]);
-  const handleBulkAdd = useCallback((amount) => addJaap(JAAP_SOURCE.bulk, amount), [addJaap]);
+  const handleBulkAdd = useCallback((amount: number) => addJaap(JAAP_SOURCE.bulk, amount), [addJaap]);
   const handleLoopComplete = useCallback(() => addJaap(JAAP_SOURCE.audio), [addJaap]);
 
   useSpacebar(handleManualTap, !promptOpen);
 
-  const handleNameSubmit = async ({ firstName, lastName, affiliation: group }) => {
+  const handleNameSubmit = async ({ firstName, lastName, affiliation: group }: NameInput) => {
     const name = toDisplayName(firstName, lastName);
     const key = toNameKey(name);
     if (db) {
@@ -687,8 +725,8 @@ export default function App() {
     setWriteError("");
   };
 
-  const syncStatus = !db ? "offline" : live.connected ? "live" : "connecting";
-  const errorMessage = writeError || live.error;
+  const syncStatus: SyncStatus = !db ? "offline" : live.connected ? "live" : "connecting";
+  const shownError = writeError || live.error;
 
   return (
     <div className="min-h-dvh bg-[#FAF7F2] text-stone-800 antialiased dark:bg-stone-950 dark:text-stone-100">
@@ -699,7 +737,7 @@ export default function App() {
         <Header status={syncStatus} theme={theme} onToggleTheme={toggleTheme} />
 
         {!db && <SetupNotice />}
-        {errorMessage && <ErrorNotice message={errorMessage} />}
+        {shownError && <ErrorNotice message={shownError} />}
 
         <div className="flex flex-col gap-8 rounded-3xl border border-amber-200/70 bg-white/70 p-5 shadow-sm dark:border-stone-800 dark:bg-stone-900/70">
           {hasName && (

@@ -1,31 +1,43 @@
 import { useMemo } from "react";
+import type { Users } from "../firebase.ts";
 
-const formatCount = (n) => n.toLocaleString();
+interface LeaderboardEntry {
+  id: string;
+  name: string;
+  affiliation: string;
+  count: number;
+  isCurrentUser: boolean;
+}
+
+const formatCount = (n: number): string => n.toLocaleString();
 
 /** Turn the raw /users snapshot into sorted rows. Skips malformed records. */
-function rankUsers(users, currentNameKey) {
+function rankUsers(users: Users | null, currentNameKey: string | null): LeaderboardEntry[] {
   return Object.entries(users ?? {})
-    .filter(([, u]) => u && typeof u.count === "number")
-    .map(([key, u]) => ({
-      id: key,
-      name: typeof u.name === "string" && u.name ? u.name : key,
-      affiliation: typeof u.affiliation === "string" ? u.affiliation : "",
-      count: u.count,
-      isCurrentUser: key === currentNameKey,
-    }))
+    .flatMap(([key, u]) =>
+      u && typeof u.count === "number"
+        ? [
+            {
+              id: key,
+              name: typeof u.name === "string" && u.name ? u.name : key,
+              affiliation: typeof u.affiliation === "string" ? u.affiliation : "",
+              count: u.count,
+              isCurrentUser: key === currentNameKey,
+            },
+          ]
+        : [],
+    )
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 }
 
-/**
- * Live-sorted leaderboard rendered straight from the /users snapshot.
- *
- * @param {{
- *   users: Record<string, { name: string, count: number }> | null,
- *   currentNameKey: string | null,
- *   loading?: boolean,
- * }} props
- */
-export default function Leaderboard({ users, currentNameKey, loading = false }) {
+interface LeaderboardProps {
+  users: Users | null;
+  currentNameKey: string | null;
+  loading?: boolean;
+}
+
+/** Live-sorted leaderboard rendered straight from the /users snapshot. */
+export default function Leaderboard({ users, currentNameKey, loading = false }: LeaderboardProps) {
   const ranked = useMemo(
     () => rankUsers(users, currentNameKey),
     [users, currentNameKey],
@@ -74,7 +86,7 @@ export default function Leaderboard({ users, currentNameKey, loading = false }) 
   );
 }
 
-function LeaderboardRow({ rank, entry }) {
+function LeaderboardRow({ rank, entry }: { rank: number; entry: LeaderboardEntry }) {
   const { name, affiliation, count, isCurrentUser } = entry;
 
   return (
