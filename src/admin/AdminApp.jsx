@@ -1,0 +1,597 @@
+import { useEffect, useRef, useState } from "react";
+import { SsaLogo, ThemeSwitch, useTheme } from "../components/shared.jsx";
+import {
+  EMAIL_FREQUENCIES,
+  PATHS,
+  addAdmin,
+  db,
+  fromEmailKey,
+  removeAdmin,
+  setGoal,
+  subscribe,
+  toEmailKey,
+} from "../firebase.js";
+import { signInWithGoogle, signOutAdmin, watchAuth } from "../firebase-auth.js";
+
+const COUNTER_URL = import.meta.env.BASE_URL; // the main counter page
+const MAX_GOAL = 1_000_000_000; // must match database.rules.json
+const fmt = (n) => Number(n || 0).toLocaleString();
+
+/* ------------------------------------------------------------------ */
+/* Data hooks                                                          */
+/* ------------------------------------------------------------------ */
+
+/** undefined while loading, then the signed-in user or null. */
+function useAuthUser() {
+  const [user, setUser] = useState(undefined);
+  useEffect(() => watchAuth(setUser), []);
+  return user;
+}
+
+/** Live value at `path`; `error` is set if the rules refuse the read. */
+function useLive(path, enabled = true) {
+  const [state, setState] = useState({ value: undefined, error: null });
+  useEffect(() => {
+    if (!enabled || !db) return undefined;
+    return subscribe(
+      path,
+      (value) => setState({ value, error: null }),
+      (error) => setState({ value: undefined, error }),
+    );
+  }, [path, enabled]);
+  return state;
+}
+
+/* ------------------------------------------------------------------ */
+/* UI pieces                                                           */
+/* ------------------------------------------------------------------ */
+
+function Card({ title, children, footer }) {
+  return (
+    <section className="rounded-2xl border border-amber-100 bg-white p-5 shadow-sm dark:border-stone-800 dark:bg-stone-900">
+      <h2 className="text-xs font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400">{title}</h2>
+      <div className="mt-3">{children}</div>
+      {footer && <p className="mt-3 text-xs text-stone-500 dark:text-stone-400">{footer}</p>}
+    </section>
+  );
+}
+
+const buttonClass =
+  "rounded-full bg-amber-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-amber-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-stone-300 dark:focus-visible:ring-offset-stone-900 dark:disabled:bg-stone-700";
+const quietButtonClass =
+  "rounded-full border border-stone-300 px-4 py-2 text-sm font-medium text-stone-700 transition-colors hover:bg-stone-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 disabled:opacity-50 dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-800";
+const inputClass =
+  "min-w-0 flex-1 rounded-full border border-amber-300 bg-white px-4 py-2 text-stone-800 placeholder:text-stone-400 focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-400/40 dark:border-amber-700 dark:bg-stone-800 dark:text-stone-100 dark:placeholder:text-stone-500";
+
+/** Small success/error line that clears itself. */
+function useFlash() {
+  const [msg, setMsg] = useState(null);
+  useEffect(() => {
+    if (!msg) return undefined;
+    const t = setTimeout(() => setMsg(null), 3500);
+    return () => clearTimeout(t);
+  }, [msg]);
+  const node = (
+    <p
+      aria-live="polite"
+      className={`min-h-5 text-sm ${msg?.ok ? "text-emerald-700 dark:text-emerald-400" : "text-red-700 dark:text-red-400"}`}
+    >
+      {msg?.text}
+    </p>
+  );
+  return [node, (ok, text) => setMsg({ ok, text })];
+}
+
+const errorText = (err) =>
+  /permission/i.test(err?.message || err?.code || "")
+    ? "Firebase refused that. Is this account still an admin?"
+    : err?.message || "Something went wrong.";
+
+/* ------------------------------------------------------------------ */
+/* Cards                                                               */
+/* ------------------------------------------------------------------ */
+
+function Overview({ total, users, subscriptions }) {
+  const people = users ? Object.keys(users).length : 0;
+  const subs = subscriptions ? Object.values(subscriptions) : [];
+  const byFreq = EMAIL_FREQUENCIES.map((f) => ({ ...f, n: subs.filter((s) => s.frequency === f.days).length }));
+  const stat = (label, value) => (
+    <div className="rounded-xl bg-amber-50 p-3 text-center dark:bg-stone-800">
+      <div className="text-xl font-bold tabular-nums text-amber-700 dark:text-amber-400">{value}</div>
+      <div className="text-xs text-stone-500 dark:text-stone-400">{label}</div>
+    </div>
+  );
+  return (
+    <Card title="Overview">
+      <div className="grid grid-cols-3 gap-2">
+        {stat("Total jaaps", fmt(total))}
+        {stat("People", fmt(people))}
+        {stat("Email subscribers", fmt(subs.length))}
+      </div>
+      {subs.length > 0 && (
+        <p className="mt-3 text-sm text-stone-600 dark:text-stone-300">
+          {byFreq.map((f) => `${f.label}: ${f.n}`).join(" · ")}
+        </p>
+      )}
+    </Card>
+  );
+}
+
+function GoalCard({ goal, total }) {
+  const [value, setValue] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [flashNode, flash] = useFlash();
+
+  const save = async (e) => {
+    e.preventDefault();
+    const n = Number(value.replace(/[,\s]/g, ""));
+    if (!Number.isInteger(n) || n < 1 || n > MAX_GOAL) {
+      flash(false, `Enter a whole number from 1 to ${fmt(MAX_GOAL)}.`);
+      return;
+    }
+    setSaving(true);
+    try {
+      await setGoal(n);
+      setValue("");
+      flash(true, `Goal set to ${fmt(n)}.`);
+    } catch (err) {
+      flash(false, errorText(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const clear = async () => {
+    setSaving(true);
+    try {
+      await setGoal(null);
+      flash(true, "Goal removed.");
+    } catch (err) {
+      flash(false, errorText(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const pct = goal ? Math.min(100, (Number(total || 0) / goal) * 100) : 0;
+
+  return (
+    <Card title="Goal" footer="The goal shows as a progress bar in the email updates.">
+      {goal ? (
+        <div>
+          <p className="text-sm text-stone-700 dark:text-stone-200">
+            <span className="font-semibold">{fmt(total)}</span> of {fmt(goal)} ·{" "}
+            {pct.toFixed(pct < 10 ? 1 : 0)}%
+          </p>
+          <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-amber-100 dark:bg-stone-800">
+            <div className="h-full rounded-full bg-amber-600" style={{ width: `${pct}%` }} />
+          </div>
+        </div>
+      ) : (
+        <p className="text-sm text-stone-500 dark:text-stone-400">No goal set.</p>
+      )}
+      <form onSubmit={save} className="mt-4 flex flex-wrap gap-2">
+        <label htmlFor="goal-input" className="sr-only">
+          New goal
+        </label>
+        <input
+          id="goal-input"
+          inputMode="numeric"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          placeholder={goal ? `New goal (now ${fmt(goal)})` : "e.g. 100,000"}
+          className={`${inputClass} min-w-48`}
+        />
+        <button type="submit" disabled={saving || value.trim() === ""} className={buttonClass}>
+          {goal ? "Update" : "Set goal"}
+        </button>
+        {goal ? (
+          <button type="button" onClick={clear} disabled={saving} className={quietButtonClass}>
+            Remove
+          </button>
+        ) : null}
+      </form>
+      {flashNode}
+    </Card>
+  );
+}
+
+/** "3 min ago", "2 days ago", or a date for anything older than a week. */
+function timeAgo(ms, now) {
+  if (!ms) return "–";
+  const mins = Math.round((now - ms) / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `${hours} h ago`;
+  const days = Math.round(hours / 24);
+  if (days < 7) return `${days} day${days === 1 ? "" : "s"} ago`;
+  return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+const ALL_ORGS = "__all__";
+const NO_ORG = "Not set";
+
+/** Users as a ranked list (shared ranks for ties). */
+function rankUsers(users) {
+  const ranked = Object.entries(users || {})
+    .map(([key, u]) => ({
+      key,
+      name: typeof u?.name === "string" && u.name ? u.name : key,
+      org: typeof u?.affiliation === "string" && u.affiliation ? u.affiliation : NO_ORG,
+      count: Number(u?.count) || 0,
+      updatedAt: Number(u?.updatedAt) || 0,
+    }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  ranked.forEach((p, i) => {
+    p.rank = i > 0 && p.count === ranked[i - 1].count ? ranked[i - 1].rank : i + 1;
+  });
+  return ranked;
+}
+
+/** Organizations ranked by total jaaps. */
+function OrgLeaderboardCard({ users, selected, onSelect }) {
+  const people = rankUsers(users);
+  const grand = people.reduce((sum, p) => sum + p.count, 0);
+  const map = new Map();
+  for (const p of people) {
+    const o = map.get(p.org) || { name: p.org, people: 0, total: 0 };
+    o.people += 1;
+    o.total += p.count;
+    map.set(p.org, o);
+  }
+  const orgs = [...map.values()].sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
+
+  return (
+    <Card title="Organization leaderboard" footer="Tap an organization to see its people in the full leaderboard.">
+      {orgs.length === 0 ? (
+        <p className="text-sm text-stone-500 dark:text-stone-400">No one has done jaap yet.</p>
+      ) : (
+        <table className="w-full table-fixed text-sm">
+          <thead className="text-left text-xs text-stone-500 dark:text-stone-400">
+            <tr>
+              <th scope="col" className="w-8 py-2 font-medium">#</th>
+              <th scope="col" className="py-2 font-medium">Organization</th>
+              <th scope="col" className="w-16 py-2 text-right font-medium">People</th>
+              <th scope="col" className="w-24 py-2 text-right font-medium">Jaaps</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-stone-100 dark:divide-stone-800">
+            {orgs.map((o, i) => {
+              const share = grand ? (o.total / grand) * 100 : 0;
+              const active = selected === o.name;
+              return (
+                <tr key={o.name} className={active ? "bg-amber-50 dark:bg-stone-800" : ""}>
+                  <td className="py-2 pl-1 tabular-nums text-stone-400 dark:text-stone-500">{i + 1}</td>
+                  <td className="py-2 pr-2">
+                    <button
+                      type="button"
+                      onClick={() => onSelect(active ? ALL_ORGS : o.name)}
+                      aria-pressed={active}
+                      className="block w-full truncate text-left font-medium text-stone-800 hover:text-amber-700 hover:underline dark:text-stone-100 dark:hover:text-amber-400"
+                    >
+                      {o.name}
+                    </button>
+                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-amber-100 dark:bg-stone-800">
+                      <div className="h-full rounded-full bg-amber-600" style={{ width: `${share}%` }} />
+                    </div>
+                  </td>
+                  <td className="py-2 text-right tabular-nums text-stone-600 dark:text-stone-300">{fmt(o.people)}</td>
+                  <td className="py-2 text-right tabular-nums">
+                    <div className="font-medium text-stone-800 dark:text-stone-100">{fmt(o.total)}</div>
+                    <div className="text-xs text-stone-400">{share.toFixed(share < 10 ? 1 : 0)}%</div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+    </Card>
+  );
+}
+
+/** Everyone, ranked, with search and an organization filter. */
+function LeaderboardCard({ users, org, onOrgChange, cardRef }) {
+  const [query, setQuery] = useState("");
+  const [now] = useState(() => Date.now());
+
+  const ranked = rankUsers(users);
+  const orgs = [...new Set(ranked.map((p) => p.org))].sort((a, b) => a.localeCompare(b));
+  const q = query.trim().toLowerCase();
+  const shown = ranked.filter(
+    (p) => (org === ALL_ORGS || p.org === org) && (!q || p.name.toLowerCase().includes(q) || p.org.toLowerCase().includes(q)),
+  );
+  const shownTotal = shown.reduce((sum, p) => sum + p.count, 0);
+
+  return (
+    <div ref={cardRef} className="scroll-mt-4">
+    <Card title={`Full leaderboard (${fmt(ranked.length)})`}>
+      <div className="flex flex-wrap gap-2">
+        <label htmlFor="lb-search" className="sr-only">
+          Search names
+        </label>
+        <input
+          id="lb-search"
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search name or organization"
+          className={`${inputClass} min-w-48`}
+        />
+        <label htmlFor="lb-org" className="sr-only">
+          Organization
+        </label>
+        <select
+          id="lb-org"
+          value={org}
+          onChange={(e) => onOrgChange(e.target.value)}
+          className="rounded-full border border-amber-300 bg-white px-4 py-2 text-sm text-stone-800 focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-400/40 dark:border-amber-700 dark:bg-stone-800 dark:text-stone-100"
+        >
+          <option value={ALL_ORGS}>All organizations</option>
+          {orgs.map((o) => (
+            <option key={o} value={o}>
+              {o}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {(q || org !== ALL_ORGS) && (
+        <p className="mt-2 text-xs text-stone-500 dark:text-stone-400">
+          {fmt(shown.length)} of {fmt(ranked.length)} people · {fmt(shownTotal)} jaaps
+        </p>
+      )}
+
+      <div className="mt-3 max-h-[32rem] overflow-y-auto">
+        <table className="w-full table-fixed text-sm">
+          <thead className="sticky top-0 bg-white text-left text-xs text-stone-500 dark:bg-stone-900 dark:text-stone-400">
+            <tr>
+              <th scope="col" className="w-10 py-2 font-medium">#</th>
+              <th scope="col" className="py-2 font-medium">Name</th>
+              <th scope="col" className="w-20 py-2 text-right font-medium">Jaaps</th>
+              <th scope="col" className="hidden w-28 py-2 pl-3 text-right font-medium sm:table-cell">Last active</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-stone-100 dark:divide-stone-800">
+            {shown.map((p) => (
+              <tr key={p.key}>
+                <td className="py-2 tabular-nums text-stone-400 dark:text-stone-500">{p.rank}</td>
+                <td className="py-2 pr-2">
+                  <div className="truncate text-stone-800 dark:text-stone-100" title={p.name}>
+                    {p.name}
+                  </div>
+                  <div className="truncate text-xs text-stone-400">
+                    {p.org}
+                    <span className="sm:hidden"> · {timeAgo(p.updatedAt, now)}</span>
+                  </div>
+                </td>
+                <td className="py-2 text-right font-medium tabular-nums text-stone-800 dark:text-stone-100">{fmt(p.count)}</td>
+                <td className="hidden py-2 pl-3 text-right text-xs text-stone-500 sm:table-cell dark:text-stone-400">
+                  {timeAgo(p.updatedAt, now)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {shown.length === 0 && (
+          <p className="py-6 text-center text-sm text-stone-500 dark:text-stone-400">
+            {ranked.length ? "No one matches." : "No one has done jaap yet."}
+          </p>
+        )}
+      </div>
+    </Card>
+    </div>
+  );
+}
+
+function AdminsCard({ admins, myEmail }) {
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [flashNode, flash] = useFlash();
+  const myKey = toEmailKey(myEmail || "");
+  const keys = Object.keys(admins || {}).filter((k) => admins[k] === true).sort();
+
+  const add = async (e) => {
+    e.preventDefault();
+    const clean = email.trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(clean)) {
+      flash(false, "Enter a valid email address.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await addAdmin(clean);
+      setEmail("");
+      flash(true, `${clean} is now an admin.`);
+    } catch (err) {
+      flash(false, errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (key) => {
+    if (!window.confirm(`Remove ${fromEmailKey(key)} as an admin?`)) return;
+    setBusy(true);
+    try {
+      await removeAdmin(key);
+      flash(true, `${fromEmailKey(key)} removed.`);
+    } catch (err) {
+      flash(false, errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card
+      title="Admins"
+      footer="Admins can open this page by signing in with that Google account, and get the full email report."
+    >
+      <ul className="divide-y divide-stone-100 dark:divide-stone-800">
+        {keys.map((key) => (
+          <li key={key} className="flex items-center justify-between gap-3 py-2">
+            <span className="min-w-0 truncate text-sm text-stone-700 dark:text-stone-200">
+              {fromEmailKey(key)}
+              {key === myKey && (
+                <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
+                  You
+                </span>
+              )}
+            </span>
+            {key !== myKey && (
+              <button type="button" onClick={() => remove(key)} disabled={busy} className="text-sm font-medium text-red-700 hover:underline disabled:opacity-50 dark:text-red-400">
+                Remove
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      <form onSubmit={add} className="mt-3 flex gap-2">
+        <label htmlFor="admin-email" className="sr-only">
+          New admin's Google email
+        </label>
+        <input
+          id="admin-email"
+          type="email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          placeholder="New admin's Google email"
+          className={inputClass}
+        />
+        <button type="submit" disabled={busy || email.trim() === ""} className={buttonClass}>
+          Add
+        </button>
+      </form>
+      {flashNode}
+    </Card>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Page                                                                */
+/* ------------------------------------------------------------------ */
+
+function SignIn() {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    setError("");
+    setBusy(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      if (err?.code === "auth/popup-closed-by-user" || err?.code === "auth/cancelled-popup-request") return;
+      setError(
+        err?.code === "auth/popup-blocked"
+          ? "Your browser blocked the sign-in window. Allow pop-ups for this site and try again."
+          : err?.code === "auth/unauthorized-domain"
+            ? "This website isn't allowed to sign in yet. Add it under Firebase → Authentication → Settings → Authorized domains."
+            : err?.message || "Couldn't sign in.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card title="Sign in">
+      <p className="text-sm text-stone-600 dark:text-stone-300">Sign in with the Google account that's on the admin list.</p>
+      <button type="button" onClick={go} disabled={busy} className={`${buttonClass} mt-4`}>
+        {busy ? "Signing in…" : "Sign in with Google"}
+      </button>
+      {error && <p className="mt-3 text-sm text-red-700 dark:text-red-400">{error}</p>}
+    </Card>
+  );
+}
+
+function Dashboard({ user }) {
+  const admins = useLive(PATHS.admins);
+  const isAdmin = admins.value !== undefined && !admins.error;
+  const denied = Boolean(admins.error);
+  const total = useLive(PATHS.globalCount, isAdmin);
+  const users = useLive(PATHS.users, isAdmin);
+  const goal = useLive(PATHS.goal, isAdmin);
+  const subscriptions = useLive(PATHS.subscriptions, isAdmin);
+  const [orgFilter, setOrgFilter] = useState(ALL_ORGS);
+  const leaderboardRef = useRef(null);
+  const pickOrg = (org) => {
+    setOrgFilter(org);
+    if (org !== ALL_ORGS) leaderboardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  if (denied) {
+    return (
+      <Card title="Not an admin">
+        <p className="text-sm text-stone-700 dark:text-stone-200">
+          <span className="font-semibold">{user.email}</span> isn't on the admin list. Ask an existing admin to add
+          this email, then reload.
+        </p>
+      </Card>
+    );
+  }
+  if (!isAdmin) return <p className="text-center text-sm text-stone-500 dark:text-stone-400">Checking access…</p>;
+
+  return (
+    <div className="flex flex-col gap-4">
+      <Overview total={total.value} users={users.value} subscriptions={subscriptions.value} />
+      <GoalCard goal={goal.value || null} total={total.value} />
+      <OrgLeaderboardCard users={users.value} selected={orgFilter} onSelect={pickOrg} />
+      <LeaderboardCard users={users.value} org={orgFilter} onOrgChange={setOrgFilter} cardRef={leaderboardRef} />
+      <AdminsCard admins={admins.value} myEmail={user.email} />
+    </div>
+  );
+}
+
+export default function AdminApp() {
+  const { theme, toggleTheme } = useTheme();
+  const user = useAuthUser();
+
+  return (
+    <div className="min-h-dvh bg-[#FAF7F2] text-stone-800 dark:bg-stone-950 dark:text-stone-100">
+      <div className="mx-auto flex w-full max-w-xl flex-col gap-5 px-4 py-6">
+        <header className="relative flex flex-col items-center gap-1 text-center">
+          <a href={COUNTER_URL} className="absolute left-0 top-0" title="Back to the Jaap Counter">
+            <SsaLogo className="size-10" />
+          </a>
+          <div className="absolute right-0 top-0">
+            <ThemeSwitch theme={theme} onToggle={toggleTheme} />
+          </div>
+          <p className="text-xs font-semibold uppercase tracking-[0.25em] text-amber-600 dark:text-amber-500">
+            BC SSA<span className="normal-case">s</span>
+          </p>
+          <h1 className="text-2xl font-semibold">Admin dashboard</h1>
+        </header>
+
+        {user && (
+          <div className="flex items-center justify-between gap-3 rounded-full bg-white px-4 py-2 text-sm shadow-sm dark:bg-stone-900">
+            <span className="min-w-0 truncate text-stone-600 dark:text-stone-300">
+              Signed in as <span className="font-medium text-stone-800 dark:text-stone-100">{user.email}</span>
+            </span>
+            <button type="button" onClick={signOutAdmin} className="shrink-0 font-medium text-amber-700 hover:underline dark:text-amber-400">
+              Sign out
+            </button>
+          </div>
+        )}
+
+        {!db ? (
+          <Card title="Not configured">
+            <p className="text-sm">Firebase isn't set up.</p>
+          </Card>
+        ) : user === undefined ? (
+          <p className="text-center text-sm text-stone-500 dark:text-stone-400">Loading…</p>
+        ) : user === null ? (
+          <SignIn />
+        ) : (
+          <Dashboard key={user.uid} user={user} />
+        )}
+
+        <p className="text-center text-xs text-stone-400 dark:text-stone-500">
+          <a href={COUNTER_URL} className="hover:underline">
+            ← Back to the Jaap Counter
+          </a>
+        </p>
+      </div>
+    </div>
+  );
+}

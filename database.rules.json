@@ -1,0 +1,81 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "globalCount": {
+      ".read": true,
+      ".write": "newData.exists()",
+      ".validate": "newData.isNumber() && newData.val() > (data.exists() ? data.val() : 0) && newData.val() <= (data.exists() ? data.val() : 0) + 1080 && newData.parent().child('lastJaapBy').isString() && newData.val() - (data.exists() ? data.val() : 0) === newData.parent().child('users').child(newData.parent().child('lastJaapBy').val()).child('count').val() - (root.child('users').child(newData.parent().child('lastJaapBy').val()).child('count').exists() ? root.child('users').child(newData.parent().child('lastJaapBy').val()).child('count').val() : 0)"
+    },
+
+    "lastJaapBy": {
+      ".write": "newData.exists()",
+      ".validate": "newData.isString() && newData.val().matches(/^[a-z0-9_-]{1,64}$/)"
+    },
+
+    "admins": {
+      ".read": "auth != null && auth.token.email_verified == true && root.child('admins').child(auth.token.email.toLowerCase().replace('.', ',')).val() == true",
+      "$emailKey": {
+        ".write": "auth != null && auth.token.email_verified == true && root.child('admins').child(auth.token.email.toLowerCase().replace('.', ',')).val() == true",
+        ".validate": "$emailKey.matches(/^[a-z0-9_+%,-]+@[a-z0-9,-]+$/) && $emailKey.length <= 100 && newData.val() == true"
+      }
+    },
+
+    "settings": {
+      ".read": true,
+      "goal": {
+        ".write": "auth != null && auth.token.email_verified == true && root.child('admins').child(auth.token.email.toLowerCase().replace('.', ',')).val() == true",
+        ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 1000000000 && newData.val() % 1 == 0"
+      }
+    },
+
+    "subscriptions": {
+      ".read": "auth != null && auth.token.email_verified == true && root.child('admins').child(auth.token.email.toLowerCase().replace('.', ',')).val() == true",
+      "$subId": {
+        ".write": true,
+        ".validate": "$subId.matches(/^[A-Za-z0-9_-]{20,40}$/) && newData.hasChildren(['email', 'frequency', 'createdAt'])",
+        "email": {
+          ".validate": "newData.isString() && newData.val().length <= 100 && newData.val().matches(/^[^@ ]+@[^@ ]+[.][^@ .]+$/)"
+        },
+        "frequency": {
+          ".validate": "newData.isNumber() && (newData.val() == 1 || newData.val() == 3 || newData.val() == 7)"
+        },
+        "nameKey": {
+          ".validate": "newData.isString() && newData.val().matches(/^[a-z0-9_-]{1,64}$/)"
+        },
+        "createdAt": {
+          ".validate": "data.exists() ? newData.val() == data.val() : newData.val() == now"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+
+    "users": {
+      ".read": true,
+
+      "$nameKey": {
+        ".write": "newData.exists()",
+        ".validate": "$nameKey.matches(/^[a-z0-9_-]{1,64}$/) && newData.hasChildren(['name', 'count'])",
+
+        "name": {
+          ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 64"
+        },
+        "affiliation": {
+          ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 40"
+        },
+        "count": {
+          ".validate": "newData.isNumber() && (newData.val() === (data.exists() ? data.val() : 0) || (newData.val() > (data.exists() ? data.val() : 0) && newData.val() <= (data.exists() ? data.val() : 0) + 1080 && newData.val() - (data.exists() ? data.val() : 0) === newData.parent().parent().parent().child('globalCount').val() - (root.child('globalCount').exists() ? root.child('globalCount').val() : 0)))"
+        },
+        "updatedAt": {
+          ".validate": "newData.val() === now"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    }
+  }
+}

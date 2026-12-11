@@ -1,0 +1,21 @@
+@import "tailwindcss";
+
+/* Dark mode follows a `.dark` class on <html> (set before first paint in
+   index.html, and by the theme switch). */
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+}
+
+/* Dark theme: re-tint the dark stone shades (used only for dark-mode
+   surfaces and borders) toward a warm saffron-brown instead of near-black.
+   Text shades (50–500) are left as they are. */
+:root.dark {
+  color-scheme: dark;
+  --color-stone-950: #22170f; /* page background */
+  --color-stone-900: #2e2015; /* cards */
+  --color-stone-800: #3d2b1c; /* borders, inputs, chips */
+  --color-stone-700: #523a25; /* stronger borders */
+  --color-stone-600: #6b4e33; /* switch track (off) */
+}
