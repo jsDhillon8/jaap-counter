@@ -97,7 +97,103 @@ function onOpen() {
     .addItem("Refresh everything", "refreshSpreadsheet")
     .addItem("Refresh dashboard", "refreshDashboard")
     .addItem("Send test email", "sendTestEmail")
+    .addSeparator()
+    .addItem("Delete old data…", "deleteOldData")
     .addToUi();
+}
+
+/**
+ * Menu: deletes the Daily and Snapshots rows up to and including a date you type,
+ * after showing how many rows that is and asking you to confirm. The live
+ * data in Firebase and the Subscribers tab are not touched. Type today's
+ * date to clear all history (e.g. for a fresh start after a reset); the next
+ * morning's report then starts again from scratch.
+ */
+function deleteOldData() {
+  const ui = SpreadsheetApp.getUi();
+  const today = formatDate_(new Date(), "yyyy-MM-dd");
+  const answer = ui.prompt(
+    "Delete old data",
+    `Delete Daily and Snapshots rows up to and including which date? Type it as YYYY-MM-DD.\n` +
+      `Type today's date (${today}) to delete everything, including today's rows.\n` +
+      "Live jaap counts in Firebase and the Subscribers tab are not affected.",
+    ui.ButtonSet.OK_CANCEL,
+  );
+  if (answer.getSelectedButton() !== ui.Button.OK) return;
+  const text = answer.getResponseText().trim();
+  const day = parseDay_(text);
+  // Up to and including that day: the cutoff is midnight at the start of the next day.
+  const cutoff = day && parseDay_(formatDate_(new Date(day.getTime() + 36 * 60 * 60 * 1000), "yyyy-MM-dd"));
+  if (!cutoff) {
+    ui.alert("Delete old data", `"${text}" isn't a date like ${today}. Nothing was deleted.`, ui.ButtonSet.OK);
+    return;
+  }
+
+  const plan = withLock_("Delete old data", () => countOldRows_(cutoff));
+  if (!plan.daily && !plan.snapshots) {
+    ui.alert("Delete old data", `There's nothing from ${text} or earlier.`, ui.ButtonSet.OK);
+    return;
+  }
+  const sure = ui.alert(
+    "Delete old data",
+    `This deletes ${fmt_(plan.daily)} Daily row(s) and ${fmt_(plan.snapshots)} Snapshots row(s) from ${text} and earlier. ` +
+      "The charts and the emails' \"since last report\" numbers will no longer include them. This can't be undone " +
+      "(except with File → Version history). Delete?",
+    ui.ButtonSet.YES_NO,
+  );
+  if (sure !== ui.Button.YES) return;
+
+  const done = withLock_("Delete old data", () => ({
+    daily: deleteRowsBefore_(SHEETS.daily, DAILY_HEADERS.length, cutoff),
+    snapshots: deleteRowsBefore_(SHEETS.snapshots, SNAPSHOT_HEADERS.length, cutoff),
+  }));
+  refreshDashboard_(undefined);
+  ui.alert("Delete old data", `Deleted ${fmt_(done.daily)} Daily and ${fmt_(done.snapshots)} Snapshots row(s), and refreshed the Dashboard.`, ui.ButtonSet.OK);
+}
+
+/** Midnight (in CONFIG.timeZone) at the start of a "YYYY-MM-DD" day, or null. */
+function parseDay_(text) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return null;
+  try {
+    const date = Utilities.parseDate(text, CONFIG.timeZone, "yyyy-MM-dd");
+    return formatDate_(date, "yyyy-MM-dd") === text ? date : null; // rejects e.g. 2026-02-31
+  } catch (e) {
+    return null;
+  }
+}
+
+/** How many Daily and Snapshots rows are from before `cutoff`. */
+function countOldRows_(cutoff) {
+  const count = (name, width) => readDataRows_(name, width).filter((r) => isBefore_(r[0], cutoff)).length;
+  return { daily: count(SHEETS.daily, DAILY_HEADERS.length), snapshots: count(SHEETS.snapshots, SNAPSHOT_HEADERS.length) };
+}
+
+function readDataRows_(name, width) {
+  const sheet = SpreadsheetApp.getActive().getSheetByName(name);
+  return sheet && sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, width).getValues() : [];
+}
+
+function isBefore_(value, cutoff) {
+  const t = new Date(value).getTime();
+  return !isNaN(t) && t < cutoff.getTime();
+}
+
+/**
+ * Removes a tab's data rows dated before `cutoff`, keeping the rest in order
+ * (works even if the tab was sorted by hand). Returns how many were removed.
+ */
+function deleteRowsBefore_(name, width, cutoff) {
+  const sheet = SpreadsheetApp.getActive().getSheetByName(name);
+  const rows = readDataRows_(name, width);
+  const keep = rows.filter((r) => !isBefore_(r[0], cutoff));
+  const removed = rows.length - keep.length;
+  if (!removed) return 0;
+  sheet.getRange(2, 1, rows.length, width).clearContent();
+  if (keep.length) sheet.getRange(2, 1, keep.length, width).setValues(keep);
+  // Delete the now-empty rows at the bottom; a sheet must keep one unfrozen row.
+  const deletable = Math.min(removed, sheet.getMaxRows() - 2);
+  if (deletable > 0) sheet.deleteRows(2 + keep.length, deletable);
+  return removed;
 }
 
 /**
@@ -668,7 +764,7 @@ function buildDashboardStats(daily, snapshots, live, subscriberCount, now) {
         time: now,
         total: live.total,
         people: live.users.length,
-        sinceReport: Math.max(0, live.total - latest.total),
+        sinceReport: jaapsSince_(live.total, live.users, latest.total, snapCounts),
         active: snapCounts ? live.users.filter((u) => u.count > (snapCounts.get(u.key) || 0)).length : 0,
       }
     : { isLive: false, time: latest.time, total: latest.total, people: latest.people, sinceReport: null, active: latest.active };
@@ -690,9 +786,13 @@ function buildDashboardStats(daily, snapshots, live, subscriberCount, now) {
     }
     return { sum, reports, newPeople };
   };
+  // The last 7 / 30 days also include the jaaps since the latest report (live).
+  const sinceNow = current.sinceReport || 0;
   const week = windowSum(7, 0);
+  week.sum += sinceNow;
   const prevWeek = windowSum(14, 7);
   const month = windowSum(30, 0);
+  month.sum += sinceNow;
   const weekChange = prevWeek.reports && prevWeek.sum ? (week.sum - prevWeek.sum) / prevWeek.sum : null;
 
   const withDelta = daily.filter((r) => r.delta !== null);
@@ -714,7 +814,10 @@ function buildDashboardStats(daily, snapshots, live, subscriberCount, now) {
   // PACE_MIN_HOURS of data, so one busy hour isn't stretched into a forecast.
   const paceFrom = daily.find((r) => r.time.getTime() >= current.time.getTime() - 30 * DAY_MS) || latest;
   const paceDays = (current.time.getTime() - paceFrom.time.getTime()) / DAY_MS;
-  const pace = paceDays * 24 >= PACE_MIN_HOURS ? Math.max(0, current.total - paceFrom.total) / paceDays : null;
+  // Added up from the reports' jaaps (not total − total), so a reset doesn't zero it.
+  const paceJaaps =
+    daily.reduce((sum, r) => (r.time.getTime() > paceFrom.time.getTime() && r.delta !== null ? sum + r.delta : sum), 0) + sinceNow;
+  const pace = paceDays * 24 >= PACE_MIN_HOURS ? paceJaaps / paceDays : null;
 
   const goal = live ? live.goal : null;
   let goalInfo = null;
@@ -758,7 +861,10 @@ function buildDashboardStats(daily, snapshots, live, subscriberCount, now) {
     pace,
     paceDays,
     best,
-    trend: withDelta.slice(-DASH_TREND_REPORTS),
+    // Plus a "Now" bar for the jaaps since the latest report, when live.
+    trend: withDelta
+      .slice(current.isLive ? -(DASH_TREND_REPORTS - 1) : -DASH_TREND_REPORTS)
+      .concat(current.isLive ? [{ time: now, label: "Now", delta: current.sinceReport, total: current.total }] : []),
     weekdays: byDay.map((d) => ({ day: d.day, average: d.n ? d.sum / d.n : 0 })),
     goal: goalInfo,
     orgs: [...orgMap.values()].sort((a, b) => b.total - a.total || a.name.localeCompare(b.name)),
@@ -815,7 +921,8 @@ function buildDashboardLocked_(live) {
     .merge()
     .setValue(
       `${updated} · ${stats.current.isLive ? "Live numbers; refreshes hourly" : "Couldn't reach Firebase, so these are the last report's numbers"}` +
-        ` · Daily charts from the morning reports (latest ${formatDate_(stats.latest.time, "MMM d, h:mm a")})`,
+        ` · Daily charts from the morning reports (latest ${formatDate_(stats.latest.time, "MMM d, h:mm a")})` +
+        (stats.current.isLive ? `, plus "Now" for the jaaps since then` : ""),
     )
     .setFontColor(C.muted);
 
@@ -874,7 +981,7 @@ function buildDashboardLocked_(live) {
   const col = DASH_DATA_COL;
   sheet.getRange(1, col, 1, 3).merge().setValue("Chart data (filled in by the script)").setFontColor(C.muted).setFontSize(9);
   const trendRow = 3;
-  const trend = s.trend.map((r) => [formatDate_(r.time, "MMM d"), r.delta, r.total]);
+  const trend = s.trend.map((r) => [r.label || formatDate_(r.time, "MMM d"), r.delta, r.total]);
   dashTable_(sheet, trendRow, col, ["Report", "Jaaps", "Total"], trend, [null, NUMBER_FORMAT, NUMBER_FORMAT]);
   const dayRow = trendRow + trend.length + 3;
   dashTable_(sheet, dayRow, col, ["Day", "Average"], s.weekdays.map((d) => [d.day, Math.round(d.average)]), [null, NUMBER_FORMAT]);
@@ -1031,6 +1138,18 @@ function pickBaseline_(history, lastSent, frequency, now) {
 /* ------------------------------------------------------------------ */
 
 /** Full admin report since the previous snapshot. */
+/**
+ * Jaaps done since an earlier report. Normally the Universal count's rise; but
+ * if it went down (an admin reset or lowered it), each person's rise is added
+ * up instead, so jaaps done after a reset still count (not 33 − 826 → 0).
+ * `prevCounts`: Map(name key → count) at that report, or null.
+ */
+function jaapsSince_(total, users, prevTotal, prevCounts) {
+  if (total >= prevTotal) return total - prevTotal;
+  if (prevCounts) return users.reduce((sum, u) => sum + Math.max(0, u.count - (prevCounts.get(u.key) || 0)), 0);
+  return total; // no per-person history to compare with: treat it as a reset to 0
+}
+
 function buildReport(live, prev, labels) {
   const before = prev && prev.counts ? prev.counts : null;
   const people = live.users.map((u) => {
@@ -1042,7 +1161,7 @@ function buildReport(live, prev, labels) {
     };
   });
 
-  const delta = prev ? Math.max(0, live.total - prev.total) : null;
+  const delta = prev ? jaapsSince_(live.total, live.users, prev.total, before) : null;
   const active = people.filter((p) => p.today > 0);
   const byToday = (a, b) => b.today - a.today || b.count - a.count || a.name.localeCompare(b.name);
 

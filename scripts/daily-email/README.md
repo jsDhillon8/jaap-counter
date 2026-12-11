@@ -99,7 +99,15 @@ Done. The Sheet now has these tabs:
   the emails' numbers are unaffected. The first time, Google may ask you to approve
   the script again.
 - **"Last 7 days" and the daily charts** need a few mornings of reports before they
-  fill in.
+  fill in. Between reports they also include the jaaps done since the last one
+  (the "Now" bar in "Jaaps per day").
+- **Resetting or lowering the Universal count** (admin page) doesn't lose jaaps in
+  the Sheet: when the count goes down, each person's new jaaps are added up instead.
+- **Deleting old data:** **Jaap Counter → Delete old data…** asks for a date
+  (YYYY-MM-DD) and deletes the Daily and Snapshots rows up to and including it, after
+  showing how many and asking you to confirm. Firebase and the Subscribers tab
+  aren't touched. To clear all history for a fresh start, enter today's date.
+  Undo with **File → Version history** if needed.
 
 - **Sending limit:** a regular Gmail account can send to about **100 people a day**
   (a Google Workspace account about 1,500). Admins are emailed first. If the limit is
