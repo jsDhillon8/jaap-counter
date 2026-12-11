@@ -13,17 +13,20 @@ import {
   setGoal,
   setUserCount,
   mergeUsers,
+  deleteUser,
   subscribe,
   toEmailKey,
   type Admins,
   type SubscriptionRecord,
   type Users,
 } from "../firebase.ts";
-import { canonicalAffiliation } from "../affiliations.ts";
+import { affiliationColors, canonicalAffiliation } from "../affiliations.ts";
 import { errorCode, errorMessage } from "../errors.ts";
 import { signInWithGoogle, signOutAdmin, watchAuth } from "../firebase-auth.ts";
 
 const COUNTER_URL = import.meta.env.BASE_URL; // the main counter page
+// The Google Sheet the Apps Script writes to (Dashboard, Daily, Snapshots, Subscribers).
+const SHEET_URL = "https://docs.google.com/spreadsheets/d/1zy9KDbMSvNcEzPudpmPbotTTQ-D713DHKoU0vXFPAj4/edit?usp=sharing";
 const MAX_GOAL = 1_000_000_000; // must match database.rules.json
 const fmt = (n: number | null | undefined): string => Number(n || 0).toLocaleString();
 
@@ -467,12 +470,20 @@ function OrgLeaderboardCard({ users, selected, onSelect }: OrgLeaderboardCardPro
                       type="button"
                       onClick={() => onSelect(active ? ALL_ORGS : o.name)}
                       aria-pressed={active}
-                      className="block w-full truncate text-left font-medium text-stone-800 hover:text-amber-700 hover:underline dark:text-stone-100 dark:hover:text-amber-400"
+                      className="flex w-full min-w-0 items-center gap-2 text-left font-medium text-stone-800 hover:text-amber-700 hover:underline dark:text-stone-100 dark:hover:text-amber-400"
                     >
-                      {o.name}
+                      <span
+                        aria-hidden="true"
+                        className="size-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: affiliationColors(o.name).backgroundColor }}
+                      />
+                      <span className="truncate">{o.name}</span>
                     </button>
-                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-amber-100 dark:bg-stone-800">
-                      <div className="h-full rounded-full bg-amber-600" style={{ width: `${share}%` }} />
+                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-stone-100 dark:bg-stone-800">
+                      <div
+                        className="h-full rounded-full"
+                        style={{ width: `${share}%`, backgroundColor: affiliationColors(o.name).backgroundColor }}
+                      />
                     </div>
                   </td>
                   <td className="py-2 text-right tabular-nums text-stone-600 dark:text-stone-300">{fmt(o.people)}</td>
@@ -591,6 +602,88 @@ function MergeForm({ person, everyone, subscriptions, onClose, onSaved }: MergeF
   );
 }
 
+interface DeleteFormProps {
+  person: RankedUser;
+  subscriptions: Record<string, SubscriptionRecord> | null | undefined;
+  onClose: () => void;
+  onSaved: (text: string) => void;
+}
+
+/** Inline form under a leaderboard row: remove this person (e.g. a test or spam entry). */
+function DeleteForm({ person, subscriptions, onClose, onSaved }: DeleteFormProps) {
+  const [removeFromTotal, setRemoveFromTotal] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const linkedSubs = Object.entries(subscriptions ?? {})
+    .filter(([, s]) => s?.nameKey === person.key)
+    .map(([id]) => id);
+
+  const remove = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!window.confirm(`Delete ${person.name}? This can't be undone.`)) return;
+    setSaving(true);
+    setError("");
+    try {
+      await deleteUser(person.key, removeFromTotal ? person.count : 0, linkedSubs);
+      onSaved(
+        `Deleted ${person.name}${removeFromTotal && person.count ? `; Universal count −${fmt(person.count)}` : ""}.`,
+      );
+    } catch (err) {
+      setError(errorText(err));
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form
+      onSubmit={remove}
+      onKeyDown={(e) => e.key === "Escape" && onClose()}
+      className="flex flex-col gap-2 rounded-xl bg-red-50 p-3 dark:bg-red-950/30"
+    >
+      <p className="text-xs font-medium text-stone-700 dark:text-stone-200">
+        Delete {person.name} ({person.org}, {fmt(person.count)} jaaps) from the leaderboard?
+      </p>
+      <label className="flex items-center gap-2 text-xs text-stone-600 dark:text-stone-300">
+        <input
+          type="checkbox"
+          checked={removeFromTotal}
+          onChange={(e) => setRemoveFromTotal(e.target.checked)}
+          disabled={saving}
+          className="size-4 accent-red-700"
+        />
+        Also take their {fmt(person.count)} jaaps off the Universal count
+      </label>
+      <ul className="list-disc space-y-0.5 pl-5 text-xs text-stone-600 dark:text-stone-300">
+        {linkedSubs.length > 0 && (
+          <li>
+            {linkedSubs.length === 1 ? "Their email subscription stays" : `Their ${linkedSubs.length} email subscriptions stay`}, but
+            without personal stats.
+          </li>
+        )}
+        <li>If someone does jaap under the name "{person.name}" again, it starts a new entry from 0.</li>
+        <li>To combine them with another entry instead, use Merge.</li>
+      </ul>
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="submit"
+          disabled={saving}
+          className="rounded-full bg-red-700 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-red-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 dark:focus-visible:ring-offset-stone-900"
+        >
+          {saving ? "Deleting…" : `Delete ${person.name}`}
+        </button>
+        <button type="button" onClick={onClose} disabled={saving} className={quietButtonClass}>
+          Cancel
+        </button>
+      </div>
+      {error && (
+        <p role="alert" className="text-sm text-red-700 dark:text-red-400">
+          {error}
+        </p>
+      )}
+    </form>
+  );
+}
+
 /** Everyone, ranked, with search and an organization filter. */
 interface LeaderboardCardProps {
   users: Users | null | undefined;
@@ -600,7 +693,7 @@ interface LeaderboardCardProps {
   cardRef: RefObject<HTMLDivElement | null>;
 }
 
-type RowAction = { key: string; mode: "edit" | "merge" };
+type RowAction = { key: string; mode: "edit" | "merge" | "delete" };
 
 function LeaderboardCard({ users, subscriptions, org, onOrgChange, cardRef }: LeaderboardCardProps) {
   const [query, setQuery] = useState("");
@@ -677,15 +770,28 @@ function LeaderboardCard({ users, subscriptions, org, onOrgChange, cardRef }: Le
           <tbody className="divide-y divide-stone-100 dark:divide-stone-800">
             {shown.map((p) => (
               <Fragment key={p.key}>
-              <tr className={action?.key === p.key ? "bg-amber-50 dark:bg-stone-800" : ""}>
+              <tr
+                className={
+                  action?.key === p.key
+                    ? action.mode === "delete"
+                      ? "bg-red-50 dark:bg-red-950/30"
+                      : "bg-amber-50 dark:bg-stone-800"
+                    : ""
+                }
+              >
                 <td className="py-2 tabular-nums text-stone-400 dark:text-stone-500">{p.rank}</td>
                 <td className="py-2 pr-2">
                   <div className="truncate text-stone-800 dark:text-stone-100" title={p.name}>
                     {p.name}
                   </div>
-                  <div className="truncate text-xs text-stone-400">
-                    {p.org}
-                    <span className="sm:hidden"> · {timeAgo(p.updatedAt, now)}</span>
+                  <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-stone-400">
+                    <span
+                      className="min-w-0 truncate rounded-full px-2 py-px text-[11px] font-semibold"
+                      style={affiliationColors(p.org)}
+                    >
+                      {p.org}
+                    </span>
+                    <span className="shrink-0 sm:hidden">{timeAgo(p.updatedAt, now)}</span>
                   </div>
                 </td>
                 <td className="py-2 text-right font-medium tabular-nums text-stone-800 dark:text-stone-100">{fmt(p.count)}</td>
@@ -712,6 +818,15 @@ function LeaderboardCard({ users, subscriptions, org, onOrgChange, cardRef }: Le
                     >
                       Merge
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => toggle(p.key, "delete")}
+                      aria-expanded={action?.key === p.key && action.mode === "delete"}
+                      aria-label={`Delete ${p.name}`}
+                      className="text-xs font-medium text-red-700 hover:underline dark:text-red-400"
+                    >
+                      Delete
+                    </button>
                   </div>
                 </td>
               </tr>
@@ -720,6 +835,8 @@ function LeaderboardCard({ users, subscriptions, org, onOrgChange, cardRef }: Le
                   <td colSpan={5} className="pb-3">
                     {action.mode === "edit" ? (
                       <EditCountForm person={p} onClose={() => setAction(null)} onSaved={done} />
+                    ) : action.mode === "delete" ? (
+                      <DeleteForm person={p} subscriptions={subscriptions} onClose={() => setAction(null)} onSaved={done} />
                     ) : (
                       <MergeForm
                         person={p}
@@ -899,6 +1016,20 @@ function Dashboard({ user }: { user: User }) {
 
   return (
     <div className="flex flex-col gap-4">
+      <a
+        href={SHEET_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="flex items-center justify-between gap-3 rounded-2xl bg-white px-4 py-3 text-sm shadow-sm transition-colors hover:bg-amber-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 dark:bg-stone-900 dark:hover:bg-stone-800"
+      >
+        <span>
+          <span className="block font-semibold text-stone-800 dark:text-stone-100">Google Sheet</span>
+          <span className="block text-xs text-stone-500 dark:text-stone-400">Charts, daily history and the subscriber list</span>
+        </span>
+        <span className="shrink-0 font-medium text-amber-700 dark:text-amber-400">
+          Open ↗<span className="sr-only"> (opens in a new tab)</span>
+        </span>
+      </a>
       <Overview total={total.value} users={users.value} subscriptions={subscriptions.value} />
       <TotalCard total={total.value} users={users.value} />
       <GoalCard goal={goal.value || null} total={total.value} />
@@ -926,7 +1057,7 @@ export default function AdminApp() {
       <div className="mx-auto flex w-full max-w-xl flex-col gap-5 px-4 py-6">
         <header className="relative flex flex-col items-center gap-1 text-center">
           <a href={COUNTER_URL} className="absolute left-0 top-0" title="Back to the Jaap Counter">
-            <SsaLogo className="size-10" />
+            <SsaLogo className="size-14" />
           </a>
           <div className="absolute right-0 top-0">
             <ThemeSwitch theme={theme} onToggle={toggleTheme} />

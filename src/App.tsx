@@ -124,6 +124,7 @@ function useIdentity() {
 /** Live /globalCount, /users and connection state from Firebase. */
 function useLiveData() {
   const [globalCount, setGlobalCount] = useState(0);
+  const [goal, setGoal] = useState<number | null>(null);
   const [users, setUsers] = useState<Users | null>(null);
   const [usersLoaded, setUsersLoaded] = useState(false);
   const [connected, setConnected] = useState(false);
@@ -136,6 +137,7 @@ function useLiveData() {
     const unsubs = [
       subscribe<boolean>(PATHS.connected, (v) => setConnected(v === true)),
       subscribe<number>(PATHS.globalCount, (v) => setGlobalCount(Number(v) || 0), onError),
+      subscribe<number>(PATHS.goal, (v) => setGoal(typeof v === "number" && v > 0 ? v : null)),
       subscribe<Users>(
         PATHS.users,
         (v) => {
@@ -148,7 +150,7 @@ function useLiveData() {
     return () => unsubs.forEach((off) => off());
   }, []);
 
-  return { globalCount, users, usersLoaded, connected, error };
+  return { globalCount, goal, users, usersLoaded, connected, error };
 }
 
 /**
@@ -235,7 +237,7 @@ function Header({ status, theme, onToggleTheme }: HeaderProps) {
   return (
     <header className="relative flex flex-col items-center gap-2 text-center">
       <div className="absolute left-0 top-0">
-        <SsaLogo className="size-10" />
+        <SsaLogo className="size-14" />
       </div>
       <div className="absolute right-0 top-0">
         <ThemeSwitch theme={theme} onToggle={onToggleTheme} />
@@ -639,6 +641,9 @@ function BulkAdd({ onAdd }: { onAdd: (amount: number) => void }) {
 }
 
 const INSTAGRAM_URL = "https://www.instagram.com/sfussa";
+const CONTACT_EMAIL = "ssasfu13@gmail.com";
+// Opens a new Gmail message to the club (in the Gmail app or gmail.com).
+const CONTACT_GMAIL_URL = `https://mail.google.com/mail/?view=cm&fs=1&to=${CONTACT_EMAIL}`;
 
 function Footer() {
   return (
@@ -656,6 +661,18 @@ function Footer() {
       <p>
         Brought to you by{" "}
         <span className="font-semibold text-amber-700 dark:text-amber-400">SFU SSA</span>
+      </p>
+      <p>
+        Contact us at{" "}
+        <a
+          href={CONTACT_GMAIL_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-medium text-amber-700 underline-offset-2 hover:underline dark:text-amber-400"
+        >
+          {CONTACT_EMAIL}
+          <span className="sr-only"> (opens Gmail in a new tab)</span>
+        </a>
       </p>
     </footer>
   );
@@ -757,7 +774,7 @@ export default function App() {
             <NameBar name={displayName} affiliation={affiliation} onEdit={() => setIsEditingName(true)} />
           )}
           <UniversalCount value={live.globalCount} />
-          <JaapWheel onComplete={handleWheelTurn} pulsing={pulsing} />
+          <JaapWheel onComplete={handleWheelTurn} pulsing={pulsing} total={live.globalCount} goal={live.goal} />
           <Hint />
           <SessionCount value={sessionCount} />
           <BulkAdd onAdd={handleBulkAdd} />

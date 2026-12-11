@@ -1,8 +1,13 @@
 import { useRef, useState, type PointerEvent } from "react";
 
-const SIZE = 224; // px, viewBox units
+const SIZE = 272; // px, viewBox units (wheel + goal ring)
 const CENTER = SIZE / 2;
 const RADIUS = 92; // track radius
+// Goal ring: a 3/4 circle around the wheel, open at the bottom, where the goal is written.
+const GOAL_RADIUS = 124;
+const GOAL_WIDTH = 8;
+const GOAL_SWEEP = 0.75; // of a full circle
+const GOAL_ARC = 2 * Math.PI * GOAL_RADIUS * GOAL_SWEEP;
 const KNOB_RADIUS = 17;
 const KNOB_HIT_RADIUS = 30; // larger invisible grab area
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
@@ -69,9 +74,14 @@ interface DragState {
 interface JaapWheelProps {
   onComplete?: () => void;
   pulsing?: boolean;
+  /** Universal count and community goal; the goal ring shows when a goal is set. */
+  total?: number;
+  goal?: number | null;
 }
 
-export default function JaapWheel({ onComplete, pulsing = false }: JaapWheelProps) {
+const fmt = (n: number) => n.toLocaleString();
+
+export default function JaapWheel({ onComplete, pulsing = false, total = 0, goal = null }: JaapWheelProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   const dragRef = useRef<DragState | null>(null);
   const [degrees, setDegrees] = useState(0); // 0–360 progress of current turn
@@ -135,11 +145,15 @@ export default function JaapWheel({ onComplete, pulsing = false }: JaapWheelProp
 
   const progress = degrees / 360;
   const unwind = "450ms cubic-bezier(0.22, 1, 0.36, 1)";
+  const hasGoal = goal !== null && goal > 0;
+  const goalShare = hasGoal ? Math.min(1, Math.max(0, total / goal)) : 0;
+  const goalPercent = hasGoal ? Math.floor((total / goal) * 100) : 0;
+  const goalReached = hasGoal && total >= goal;
 
   return (
     <div
       className={[
-        "relative mx-auto size-56 select-none transition-transform duration-150",
+        "relative mx-auto size-68 select-none transition-transform duration-150",
         pulsing ? "scale-[0.97]" : "scale-100",
       ].join(" ")}
     >
@@ -150,6 +164,33 @@ export default function JaapWheel({ onComplete, pulsing = false }: JaapWheelProp
         role="img"
         aria-label={`Jaap wheel: ${Math.round(progress * 100)}% of the way round`}
       >
+        {hasGoal && (
+          // Starts bottom-left, runs clockwise over the top to bottom-right.
+          <g transform={`rotate(135 ${CENTER} ${CENTER})`} aria-hidden="true">
+            <circle
+              cx={CENTER}
+              cy={CENTER}
+              r={GOAL_RADIUS}
+              fill="none"
+              strokeWidth={GOAL_WIDTH}
+              strokeLinecap="round"
+              strokeDasharray={`${GOAL_ARC} ${2 * Math.PI * GOAL_RADIUS}`}
+              className="stroke-emerald-100 dark:stroke-stone-800"
+            />
+            <circle
+              cx={CENTER}
+              cy={CENTER}
+              r={GOAL_RADIUS}
+              fill="none"
+              strokeWidth={GOAL_WIDTH}
+              strokeLinecap="round"
+              strokeDasharray={`${GOAL_ARC * goalShare} ${2 * Math.PI * GOAL_RADIUS}`}
+              className="stroke-emerald-600 dark:stroke-emerald-500"
+              style={{ transition: "stroke-dasharray 600ms cubic-bezier(0.22, 1, 0.36, 1)" }}
+              opacity={goalShare > 0 ? 1 : 0}
+            />
+          </g>
+        )}
         {/* track */}
         <circle
           cx={CENTER}
@@ -223,6 +264,19 @@ export default function JaapWheel({ onComplete, pulsing = false }: JaapWheelProp
           {dragging ? "Keep going…" : "Slide the dot around"}
         </span>
       </div>
+
+      {hasGoal && (
+        <p
+          className="absolute inset-x-0 bottom-0 text-center text-xs leading-tight text-stone-500 dark:text-stone-400"
+          role="img"
+          aria-label={`Community goal: ${fmt(total)} of ${fmt(goal)} jaaps, ${goalPercent}%`}
+        >
+          <span className="block font-semibold text-emerald-700 dark:text-emerald-400">
+            {goalReached ? "Goal reached!" : `${goalPercent}%`}
+          </span>
+          Goal {fmt(goal)}
+        </p>
+      )}
     </div>
   );
 }

@@ -227,6 +227,18 @@ export function mergeUsers(
   return update(ref(requireDb()), changes);
 }
 
+/**
+ * Remove a person, as one atomic write. Admins only (rules).
+ * `removeFromTotal`: also take their jaaps off the Universal count, or 0 to
+ * leave it. Email subscriptions linked to them are kept but unlinked.
+ */
+export function deleteUser(nameKey: string, removeFromTotal: number, subscriptionIds: string[]): Promise<void> {
+  const changes: Record<string, unknown> = { [`${PATHS.users}/${nameKey}`]: null };
+  if (removeFromTotal !== 0) changes[PATHS.globalCount] = increment(-removeFromTotal);
+  for (const id of subscriptionIds) changes[`${PATHS.subscriptions}/${id}/nameKey`] = null;
+  return update(ref(requireDb()), changes);
+}
+
 export const addAdmin = (email: string): Promise<void> =>
   set(ref(requireDb(), `${PATHS.admins}/${toEmailKey(email)}`), true);
 export const removeAdmin = (emailKey: string): Promise<void> =>
