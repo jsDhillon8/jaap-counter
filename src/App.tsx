@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import AudioPlayer from "./components/AudioPlayer.tsx";
 import EmailUpdates from "./components/EmailUpdates.tsx";
 import JaapWheel from "./components/JaapWheel.tsx";
@@ -642,8 +642,20 @@ function BulkAdd({ onAdd }: { onAdd: (amount: number) => void }) {
 
 const INSTAGRAM_URL = "https://www.instagram.com/sfussa";
 const CONTACT_EMAIL = "ssasfu13@gmail.com";
-// Opens a new Gmail message to the club (in the Gmail app or gmail.com).
+const CONTACT_MAILTO = `mailto:${CONTACT_EMAIL}`;
 const CONTACT_GMAIL_URL = `https://mail.google.com/mail/?view=cm&fs=1&to=${CONTACT_EMAIL}`;
+
+/**
+ * Phones and tablets: the plain mailto link opens the default mail app.
+ * Computers (mouse or trackpad), where mailto often opens nothing useful:
+ * a new Gmail message in a new tab instead.
+ */
+function openContactEmail(e: MouseEvent<HTMLAnchorElement>): void {
+  const isPhoneOrTablet = window.matchMedia("(pointer: coarse)").matches;
+  if (isPhoneOrTablet || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+  e.preventDefault();
+  window.open(CONTACT_GMAIL_URL, "_blank", "noopener,noreferrer");
+}
 
 function Footer() {
   return (
@@ -665,13 +677,11 @@ function Footer() {
       <p>
         Contact us at{" "}
         <a
-          href={CONTACT_GMAIL_URL}
-          target="_blank"
-          rel="noopener noreferrer"
+          href={CONTACT_MAILTO}
+          onClick={openContactEmail}
           className="font-medium text-amber-700 underline-offset-2 hover:underline dark:text-amber-400"
         >
           {CONTACT_EMAIL}
-          <span className="sr-only"> (opens Gmail in a new tab)</span>
         </a>
       </p>
     </footer>
