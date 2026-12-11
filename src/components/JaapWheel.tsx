@@ -147,7 +147,8 @@ export default function JaapWheel({ onComplete, pulsing = false, total = 0, goal
   const unwind = "450ms cubic-bezier(0.22, 1, 0.36, 1)";
   const hasGoal = goal !== null && goal > 0;
   const goalShare = hasGoal ? Math.min(1, Math.max(0, total / goal)) : 0;
-  const goalPercent = hasGoal ? Math.floor((total / goal) * 100) : 0;
+  // One decimal, rounded down, so it never shows 100.0% before the goal is reached.
+  const goalPercent = hasGoal ? (Math.floor((total / goal) * 1000) / 10).toFixed(1) : "0.0";
   const goalReached = hasGoal && total >= goal;
 
   return (
