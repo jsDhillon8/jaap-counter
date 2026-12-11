@@ -220,7 +220,7 @@ export default function EmailUpdates({ nameKey }: { nameKey: string | null }) {
       ) : (
         <form onSubmit={subscribeNow} className="mt-3 flex flex-col gap-3">
           <p className="text-sm text-stone-600 dark:text-stone-300">
-            Get an overview of everyone's jaap and your own progress by email.
+            Get reminders, an overview of the jaap and your own progress by email.
           </p>
           <label htmlFor="email-address" className="sr-only">
             Email address
