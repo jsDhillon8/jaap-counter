@@ -1,4 +1,5 @@
 import { Fragment, useMemo } from "react";
+import { canonicalAffiliation } from "../affiliations.ts";
 import type { Users } from "../firebase.ts";
 import { LEADERBOARD_TOP, leaderboardIndexes } from "./leaderboardRows.ts";
 
@@ -21,7 +22,7 @@ function rankUsers(users: Users | null, currentNameKey: string | null): Leaderbo
             {
               id: key,
               name: typeof u.name === "string" && u.name ? u.name : key,
-              affiliation: typeof u.affiliation === "string" ? u.affiliation : "",
+              affiliation: typeof u.affiliation === "string" ? canonicalAffiliation(u.affiliation) : "",
               count: u.count,
               isCurrentUser: key === currentNameKey,
             },

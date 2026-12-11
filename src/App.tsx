@@ -4,6 +4,7 @@ import EmailUpdates from "./components/EmailUpdates.tsx";
 import JaapWheel from "./components/JaapWheel.tsx";
 import Leaderboard from "./components/Leaderboard.tsx";
 import { SsaLogo, ThemeSwitch, storage, useTheme, type Theme } from "./components/shared.tsx";
+import { AFFILIATIONS, affiliationColors, canonicalAffiliation } from "./affiliations.ts";
 import { errorMessage } from "./errors.ts";
 import {
   PATHS,
@@ -26,7 +27,6 @@ const CLAIM_TIMEOUT_MS = 10_000;
 const MAX_NAME_PART_LENGTH = 24;
 const MAX_AFFILIATION_LENGTH = 40;
 
-const AFFILIATIONS = ["SFU", "UBC", "KPU", "Cap U", "Douglas", "U Vic"];
 const OTHER_AFFILIATION = "Other";
 
 const STORAGE_KEYS = {
@@ -88,7 +88,8 @@ function readStoredIdentity(): Identity {
   const nameKey = storage.get(STORAGE_KEYS.nameKey) ?? "";
   let firstName = storage.get(STORAGE_KEYS.firstName);
   let lastName = storage.get(STORAGE_KEYS.lastName) ?? "";
-  const affiliation = storage.get(STORAGE_KEYS.affiliation) ?? "";
+  // Old spellings ("Cap U") become today's ("CapU"); the next jaap saves it to the database.
+  const affiliation = canonicalAffiliation(storage.get(STORAGE_KEYS.affiliation) ?? "");
 
   if (firstName === null) {
     const [first = "", ...rest] = displayName.split(" ");
@@ -292,9 +293,9 @@ const LABEL = "mb-1.5 block text-sm font-medium text-stone-700 dark:text-stone-3
 /** Split a saved affiliation into the dropdown choice + "Other" text. */
 function affiliationFields(saved: string): { choice: string; other: string } {
   if (!saved) return { choice: "", other: "" };
-  // Case-insensitive, so older spellings (e.g. "CAP U") map to today's list.
-  const listed = AFFILIATIONS.find((a) => a.toLowerCase() === saved.toLowerCase());
-  if (listed) return { choice: listed, other: "" };
+  // Older spellings (e.g. "Cap U", "U VIC") map to today's list.
+  const canonical = canonicalAffiliation(saved);
+  if (AFFILIATIONS.includes(canonical)) return { choice: canonical, other: "" };
   return { choice: OTHER_AFFILIATION, other: saved };
 }
 
@@ -521,7 +522,10 @@ function NameBar({ name, affiliation, onEdit }: { name: string; affiliation: str
       <p className="min-w-0 truncate text-sm text-stone-500 dark:text-stone-400">
         Doing jaap as <span className="font-semibold text-stone-800 dark:text-stone-100">{name}</span>
         {affiliation && (
-          <span className="ml-1.5 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
+          <span
+            className="ml-1.5 rounded-full px-2 py-0.5 text-xs font-semibold"
+            style={affiliationColors(affiliation)}
+          >
             {affiliation}
           </span>
         )}

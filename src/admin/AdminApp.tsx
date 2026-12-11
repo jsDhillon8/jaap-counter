@@ -18,6 +18,7 @@ import {
   type SubscriptionRecord,
   type Users,
 } from "../firebase.ts";
+import { canonicalAffiliation } from "../affiliations.ts";
 import { errorCode, errorMessage } from "../errors.ts";
 import { signInWithGoogle, signOutAdmin, watchAuth } from "../firebase-auth.ts";
 
@@ -408,7 +409,7 @@ function rankUsers(users: Users | null | undefined): RankedUser[] {
     .map(([key, u]): RankedUser => ({
       key,
       name: typeof u?.name === "string" && u.name ? u.name : key,
-      org: typeof u?.affiliation === "string" && u.affiliation ? u.affiliation : NO_ORG,
+      org: typeof u?.affiliation === "string" && u.affiliation ? canonicalAffiliation(u.affiliation) : NO_ORG,
       count: Number(u?.count) || 0,
       updatedAt: Number(u?.updatedAt) || 0,
       rank: 0,

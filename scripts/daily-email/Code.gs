@@ -333,7 +333,7 @@ function fetchLive_() {
     return {
       key,
       name: typeof u.name === "string" && u.name ? u.name : key,
-      organization: typeof u.affiliation === "string" ? u.affiliation : "",
+      organization: typeof u.affiliation === "string" ? canonicalOrg_(u.affiliation) : "",
       count: Number(u.count) || 0,
     };
   });
@@ -461,7 +461,25 @@ const DASH_TOP_PEOPLE = 10;
 const DASH_DATA_COL = 11; // column K: the charts' data, to the right of the dashboard
 const DASH_CHART_WIDTH = 490; // px; four 125 px columns
 const DASH_CHART_HEIGHT = 300;
-const DASH_PIE_COLORS = ["#d97706", "#b45309", "#f59e0b", "#92400e", "#fbbf24", "#78350f", "#fcd34d", "#a8a29e", "#57534e", "#fde68a"];
+/**
+ * School colours for organization tags and chart slices, keyed by the name
+ * people pick on the site (matched ignoring case, spaces and punctuation).
+ * All six were supplied by the club.
+ */
+const ORG_COLORS = {
+  sfu: "#962B2D", // SFU
+  ubc: "#0F1D41", // UBC
+  uvic: "#1A5292", // UVic
+  kpu: "#8C2133", // KPU
+  capu: "#0380A3", // CapU
+  douglas: "#C0D42E", // Douglas
+};
+/** How each school is written (old spellings like "Cap U" are shown this way). */
+const ORG_NAMES = { sfu: "SFU", ubc: "UBC", kpu: "KPU", capu: "CapU", douglas: "Douglas", uvic: "UVic" };
+const ORG_ALIASES = { capilano: "capu", capilanouniversity: "capu", universityofvictoria: "uvic", douglascollege: "douglas", kwantlen: "kpu", simonfraser: "sfu" };
+// Other organizations get these greys, in order, so the school colours stand out.
+const DASH_PIE_COLORS = ["#57534e", "#a8a29e", "#78716c", "#d6d3d1", "#44403c", "#8f8a85", "#292524", "#c4c0bc"];
+const OTHER_SLICE_COLOR = "#e7e5e4"; // the pie's "Other" (tiny slices grouped): lightest grey
 const PACE_MIN_HOURS = 6; // no goal forecast until there's this much data
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -487,7 +505,7 @@ function sheetStyles_() {
   const n = NUMBER_FORMAT;
   return [
     { name: SHEETS.daily, headers: DAILY_HEADERS, widths: [170, 110, 180, 110, 100, 110], formats: [DATE_TIME_FORMAT, n, n, n, n, n], tab: C.accent },
-    { name: SHEETS.snapshots, headers: SNAPSHOT_HEADERS, widths: [170, 170, 190, 150, 90], formats: [DATE_TIME_FORMAT, "@", "@", "@", n], tab: "#a8a29e" },
+    { name: SHEETS.snapshots, headers: SNAPSHOT_HEADERS, widths: [170, 170, 190, 150, 90], formats: [DATE_TIME_FORMAT, "@", "@", "@", n], tab: "#a8a29e", orgColumn: 4 },
     { name: SHEETS.subscribers, headers: SUBSCRIBER_HEADERS, widths: [230, 250, 120, 170, 170, 170], formats: ["@", "@", "@", "@", DATE_TIME_FORMAT, DATE_TIME_FORMAT], tab: "#0f766e" },
     { name: SHEETS.settings, headers: SETTINGS_HEADERS, widths: [300, 90, 460], formats: ["@", "@", "@"], tab: "#78716c", wrap: true },
   ];
@@ -525,6 +543,62 @@ function formatSheet_(sheet, style) {
     .setSecondRowColor(C.bg);
   if (style.wrap && rows > 1) sheet.getRange(2, 1, rows - 1, cols).setWrap(true).setVerticalAlignment("top");
   sheet.setTabColor(style.tab);
+  if (style.orgColumn && rows > 1) orgTagRules_(sheet, sheet.getRange(2, style.orgColumn, rows - 1, 1));
+}
+
+/** Colour each school's name in `range` with its school colour (as a tag), via conditional formatting. */
+function orgTagRules_(sheet, range) {
+  const rules = Object.keys(ORG_NAMES).map((key) =>
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenFormulaSatisfied(`=REGEXREPLACE(LOWER(${range.getCell(1, 1).getA1Notation()}),"[^a-z]","")="${key}"`)
+      .setBackground(ORG_COLORS[key])
+      .setFontColor(tagTextColor_(ORG_COLORS[key]))
+      .setBold(true)
+      .setRanges([range])
+      .build(),
+  );
+  sheet.setConditionalFormatRules(rules);
+}
+
+/** White text on dark tag colours, near-black on light ones (e.g. Douglas lime), for readability. */
+function tagTextColor_(hex) {
+  const n = parseInt(String(hex).replace("#", ""), 16);
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  // Pick whichever of white or near-black has more contrast.
+  return (1.05 / (luminance + 0.05)) >= ((luminance + 0.05) / 0.05) ? "#ffffff" : C.text;
+}
+
+/** The colour key for an organization name, or null if it isn't one of the schools. */
+function orgKey_(name) {
+  const k = String(name || "").toLowerCase().replace(/[^a-z]/g, "");
+  if (ORG_COLORS[k]) return k;
+  return ORG_ALIASES[k] || null;
+}
+
+/** A school's listed spelling ("Cap U" → "CapU"); other names come back trimmed. */
+function canonicalOrg_(name) {
+  const key = orgKey_(name);
+  return key ? ORG_NAMES[key] : String(name || "").trim();
+}
+
+/** One colour per organization name: its school colour, or the next grey. */
+function orgColors_(names) {
+  let next = 0;
+  return names.map((name) => {
+    const key = orgKey_(name);
+    return key ? ORG_COLORS[key] : DASH_PIE_COLORS[next++ % DASH_PIE_COLORS.length];
+  });
+}
+
+/** Paint organization cells (one per row, from `row` down) as coloured tags. */
+function dashOrgTags_(sheet, row, col, names) {
+  orgColors_(names).forEach((color, i) => {
+    sheet.getRange(row + i, col).setBackground(color).setFontColor(tagTextColor_(color)).setFontWeight("bold");
+  });
 }
 
 /* --- Reading the tabs --------------------------------------------- */
@@ -558,7 +632,7 @@ function readSnapshotGroups_() {
     if (isNaN(time.getTime())) continue;
     const t = time.getTime();
     if (!groups.has(t)) groups.set(t, { time, people: [] });
-    groups.get(t).people.push({ key: String(r[1]), name: String(r[2] || r[1]), organization: String(r[3] || ""), count: Number(r[4]) || 0 });
+    groups.get(t).people.push({ key: String(r[1]), name: String(r[2] || r[1]), organization: canonicalOrg_(r[3]), count: Number(r[4]) || 0 });
   }
   return [...groups.values()].sort((a, b) => a.time - b.time);
 }
@@ -827,6 +901,7 @@ function buildDashboardLocked_(live) {
     s.orgs.map((o) => [o.name, o.people, o.total, week(o.week)]),
     [null, NUMBER_FORMAT, NUMBER_FORMAT, SIGNED_FORMAT],
   );
+  dashOrgTags_(sheet, tableRow + 2, 1, s.orgs.map((o) => o.name));
   dashHeading_(sheet, tableRow, 5, `Top ${DASH_TOP_PEOPLE} all time`);
   dashTable_(
     sheet, tableRow + 1, 5,
@@ -834,6 +909,13 @@ function buildDashboardLocked_(live) {
     s.top.map((p) => [p.name, p.organization || "Not set", p.count, week(p.week)]),
     [null, null, NUMBER_FORMAT, SIGNED_FORMAT],
   );
+  // Same colour for the same organization in both tables and the chart.
+  const orgColorList = orgColors_(s.orgs.map((o) => o.name));
+  const orgColorByName = new Map(s.orgs.map((o, i) => [o.name, orgColorList[i]]));
+  s.top.forEach((p, i) => {
+    const color = orgColorByName.get(p.organization || "Not set");
+    if (color) sheet.getRange(tableRow + 2 + i, 6).setBackground(color).setFontColor(tagTextColor_(color)).setFontWeight("bold");
+  });
   if (!s.hasWeekAgo) {
     sheet.getRange(tableRow, 3, 1, 2).merge().setValue("Last 7 days: after a week of reports").setFontColor(C.muted).setFontSize(9).setHorizontalAlignment("right");
   }
@@ -846,7 +928,13 @@ function buildDashboardLocked_(live) {
       sheet, Charts.ChartType.PIE,
       [sheet.getRange(tableRow + 1, 1, orgRows, 1), sheet.getRange(tableRow + 1, 3, orgRows, 1)],
       bottomRow, 1, "Share of jaaps by organization",
-      { colors: DASH_PIE_COLORS, legend: { position: "right" }, pieHole: 0.45, sliceVisibilityThreshold: 0.02 },
+      {
+        colors: orgColors_(s.orgs.map((o) => o.name)),
+        pieResidueSliceColor: OTHER_SLICE_COLOR,
+        legend: { position: "right" },
+        pieHole: 0.45,
+        sliceVisibilityThreshold: 0.02,
+      },
     );
   }
   if (trend.length) {
