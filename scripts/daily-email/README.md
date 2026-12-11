@@ -34,7 +34,7 @@ database that only admins and this script can read.
    **Sign-in method** → **Google** → **Enable**, pick a support email, and click
    **Save**.
 3. **Allow the website to sign in.** Go to Authentication → **Settings** →
-   **Authorized domains** → **Add domain**, and enter `harshsg1.github.io`.
+   **Authorized domains** → **Add domain**, and enter `jsdhillon8.github.io`.
 4. **Add yourself as the first admin.** In Realtime Database → **Data**, hover over
    the top line and click **+**:
    - Key: `admins`. Then add a child with **+**:

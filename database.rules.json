@@ -57,7 +57,7 @@
       ".read": true,
 
       "$nameKey": {
-        ".write": "newData.exists()",
+        ".write": "newData.exists() || (auth != null && auth.token.email_verified == true && root.child('admins').child(auth.token.email.toLowerCase().replace('.', ',')).val() == true)",
         ".validate": "$nameKey.matches(/^[a-z0-9_-]{1,64}$/) && newData.hasChildren(['name', 'count'])",
 
         "name": {

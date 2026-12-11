@@ -12,6 +12,7 @@ import {
   setGlobalCount,
   setGoal,
   setUserCount,
+  mergeUsers,
   subscribe,
   toEmailKey,
   type Admins,
@@ -489,18 +490,128 @@ function OrgLeaderboardCard({ users, selected, onSelect }: OrgLeaderboardCardPro
   );
 }
 
+interface MergeFormProps {
+  person: RankedUser;
+  everyone: RankedUser[];
+  subscriptions: Record<string, SubscriptionRecord> | null | undefined;
+  onClose: () => void;
+  onSaved: (text: string) => void;
+}
+
+/**
+ * Inline form under a leaderboard row: merge this person into someone else
+ * (for duplicates like "Harsh" and "Harsh Singh"). The other person keeps
+ * their name and organization and gains this person's jaaps.
+ */
+function MergeForm({ person, everyone, subscriptions, onClose, onSaved }: MergeFormProps) {
+  const [intoKey, setIntoKey] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  const others = everyone.filter((p) => p.key !== person.key).sort((a, b) => a.name.localeCompare(b.name));
+  const into = others.find((p) => p.key === intoKey) ?? null;
+  const linkedSubs = Object.entries(subscriptions ?? {})
+    .filter(([, s]) => s?.nameKey === person.key)
+    .map(([id]) => id);
+
+  const merge = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!into) return;
+    if (!window.confirm(`Merge ${person.name} into ${into.name}? ${person.name} will be removed. This can't be undone.`)) return;
+    setSaving(true);
+    setError("");
+    try {
+      await mergeUsers(person.key, into.key, person.count, linkedSubs);
+      onSaved(`Merged ${person.name} into ${into.name}: ${fmt(into.count)} → ${fmt(into.count + person.count)}.`);
+    } catch (err) {
+      setError(errorText(err));
+      setSaving(false);
+    }
+  };
+
+  const id = `merge-into-${person.key}`;
+  return (
+    <form
+      onSubmit={merge}
+      onKeyDown={(e) => e.key === "Escape" && onClose()}
+      className="flex flex-col gap-2 rounded-xl bg-amber-50 p-3 dark:bg-stone-800"
+    >
+      <label htmlFor={id} className="text-xs font-medium text-stone-600 dark:text-stone-300">
+        Merge {person.name} ({fmt(person.count)} jaaps) into
+      </label>
+      <div className="flex flex-wrap gap-2">
+        <select
+          id={id}
+          value={intoKey}
+          onChange={(e) => {
+            setIntoKey(e.target.value);
+            setError("");
+          }}
+          disabled={saving}
+          className="min-w-0 flex-1 rounded-full border border-amber-300 bg-white px-4 py-2 text-sm text-stone-800 focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-400/40 dark:border-amber-700 dark:bg-stone-800 dark:text-stone-100"
+        >
+          <option value="" disabled>
+            Choose who to keep
+          </option>
+          {others.map((p) => (
+            <option key={p.key} value={p.key}>
+              {p.name} · {p.org} ({fmt(p.count)})
+            </option>
+          ))}
+        </select>
+        <button type="submit" disabled={saving || !into} className={buttonClass}>
+          {saving ? "Merging…" : "Merge"}
+        </button>
+        <button type="button" onClick={onClose} disabled={saving} className={quietButtonClass}>
+          Cancel
+        </button>
+      </div>
+      {into && (
+        <ul className="list-disc space-y-0.5 pl-5 text-xs text-stone-600 dark:text-stone-300">
+          <li>
+            {into.name} goes from {fmt(into.count)} to <b>{fmt(into.count + person.count)}</b> and keeps their name and
+            organization ({into.org}).
+          </li>
+          <li>{person.name} is removed. The Universal count doesn't change.</li>
+          {linkedSubs.length > 0 && (
+            <li>
+              {linkedSubs.length === 1 ? "Their email updates" : `Their ${linkedSubs.length} email subscriptions`} will
+              show {into.name}'s stats.
+            </li>
+          )}
+          <li>If someone does jaap under the name "{person.name}" again, it starts a new entry.</li>
+        </ul>
+      )}
+      {error && (
+        <p role="alert" className="text-sm text-red-700 dark:text-red-400">
+          {error}
+        </p>
+      )}
+    </form>
+  );
+}
+
 /** Everyone, ranked, with search and an organization filter. */
 interface LeaderboardCardProps {
   users: Users | null | undefined;
+  subscriptions: Record<string, SubscriptionRecord> | null | undefined;
   org: string;
   onOrgChange: (org: string) => void;
   cardRef: RefObject<HTMLDivElement | null>;
 }
 
-function LeaderboardCard({ users, org, onOrgChange, cardRef }: LeaderboardCardProps) {
+type RowAction = { key: string; mode: "edit" | "merge" };
+
+function LeaderboardCard({ users, subscriptions, org, onOrgChange, cardRef }: LeaderboardCardProps) {
   const [query, setQuery] = useState("");
   const [now] = useState(() => Date.now());
-  const [editing, setEditing] = useState<string | null>(null);
+  const [action, setAction] = useState<RowAction | null>(null);
+  const toggle = (key: string, mode: RowAction["mode"]) =>
+    setAction(action?.key === key && action.mode === mode ? null : { key, mode });
+  const done = (text: string) => {
+    setAction(null);
+    flash(true, text);
+  };
   const [flashNode, flash] = useFlash();
 
   const ranked = rankUsers(users);
@@ -559,14 +670,14 @@ function LeaderboardCard({ users, org, onOrgChange, cardRef }: LeaderboardCardPr
               <th scope="col" className="w-20 py-2 text-right font-medium">Jaaps</th>
               <th scope="col" className="hidden w-28 py-2 pl-3 text-right font-medium sm:table-cell">Last active</th>
               <th scope="col" className="w-14 py-2">
-                <span className="sr-only">Edit</span>
+                <span className="sr-only">Actions</span>
               </th>
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-100 dark:divide-stone-800">
             {shown.map((p) => (
               <Fragment key={p.key}>
-              <tr className={editing === p.key ? "bg-amber-50 dark:bg-stone-800" : ""}>
+              <tr className={action?.key === p.key ? "bg-amber-50 dark:bg-stone-800" : ""}>
                 <td className="py-2 tabular-nums text-stone-400 dark:text-stone-500">{p.rank}</td>
                 <td className="py-2 pr-2">
                   <div className="truncate text-stone-800 dark:text-stone-100" title={p.name}>
@@ -582,28 +693,42 @@ function LeaderboardCard({ users, org, onOrgChange, cardRef }: LeaderboardCardPr
                   {timeAgo(p.updatedAt, now)}
                 </td>
                 <td className="py-2 text-right">
-                  <button
-                    type="button"
-                    onClick={() => setEditing(editing === p.key ? null : p.key)}
-                    aria-expanded={editing === p.key}
-                    aria-label={`Edit ${p.name}'s jaaps`}
-                    className="text-xs font-medium text-amber-700 hover:underline dark:text-amber-400"
-                  >
-                    Edit
-                  </button>
+                  <div className="flex flex-col items-end gap-1">
+                    <button
+                      type="button"
+                      onClick={() => toggle(p.key, "edit")}
+                      aria-expanded={action?.key === p.key && action.mode === "edit"}
+                      aria-label={`Edit ${p.name}'s jaaps`}
+                      className="text-xs font-medium text-amber-700 hover:underline dark:text-amber-400"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggle(p.key, "merge")}
+                      aria-expanded={action?.key === p.key && action.mode === "merge"}
+                      aria-label={`Merge ${p.name} into someone else`}
+                      className="text-xs font-medium text-amber-700 hover:underline dark:text-amber-400"
+                    >
+                      Merge
+                    </button>
+                  </div>
                 </td>
               </tr>
-              {editing === p.key && (
+              {action?.key === p.key && (
                 <tr>
                   <td colSpan={5} className="pb-3">
-                    <EditCountForm
-                      person={p}
-                      onClose={() => setEditing(null)}
-                      onSaved={(text) => {
-                        setEditing(null);
-                        flash(true, text);
-                      }}
-                    />
+                    {action.mode === "edit" ? (
+                      <EditCountForm person={p} onClose={() => setAction(null)} onSaved={done} />
+                    ) : (
+                      <MergeForm
+                        person={p}
+                        everyone={ranked}
+                        subscriptions={subscriptions}
+                        onClose={() => setAction(null)}
+                        onSaved={done}
+                      />
+                    )}
                   </td>
                 </tr>
               )}
@@ -778,7 +903,7 @@ function Dashboard({ user }: { user: User }) {
       <TotalCard total={total.value} users={users.value} />
       <GoalCard goal={goal.value || null} total={total.value} />
       <OrgLeaderboardCard users={users.value} selected={orgFilter} onSelect={pickOrg} />
-      <LeaderboardCard users={users.value} org={orgFilter} onOrgChange={setOrgFilter} cardRef={leaderboardRef} />
+      <LeaderboardCard users={users.value} subscriptions={subscriptions.value} org={orgFilter} onOrgChange={setOrgFilter} cardRef={leaderboardRef} />
       <AdminsCard admins={admins.value} myEmail={user.email} />
     </div>
   );

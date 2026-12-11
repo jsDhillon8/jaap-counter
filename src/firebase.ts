@@ -207,6 +207,26 @@ export function setUserCount(nameKey: string, count: number, adjustTotalBy: numb
   return update(ref(requireDb()), changes);
 }
 
+/**
+ * Merge one person into another, as one atomic write. Admins only (rules).
+ * `from`'s jaaps are added to `into` (the Universal count is unchanged, since
+ * those jaaps were already in it), `from` is removed, and any email
+ * subscriptions linked to `from` are re-pointed to `into`.
+ */
+export function mergeUsers(
+  fromKey: string,
+  intoKey: string,
+  fromCount: number,
+  subscriptionIds: string[],
+): Promise<void> {
+  const changes: Record<string, unknown> = {
+    [`${PATHS.users}/${intoKey}/count`]: increment(fromCount),
+    [`${PATHS.users}/${fromKey}`]: null,
+  };
+  for (const id of subscriptionIds) changes[`${PATHS.subscriptions}/${id}/nameKey`] = intoKey;
+  return update(ref(requireDb()), changes);
+}
+
 export const addAdmin = (email: string): Promise<void> =>
   set(ref(requireDb(), `${PATHS.admins}/${toEmailKey(email)}`), true);
 export const removeAdmin = (emailKey: string): Promise<void> =>

@@ -39,7 +39,8 @@ Every push to `main` builds the site and publishes it to GitHub Pages
 - **Admin dashboard:** open `#/admin` on the site (e.g. `…/jaap-counter/#/admin`).
   It isn't linked from the counter page. Admins sign
   in with Google to set the goal, correct the Universal count or anyone's jaaps
-  (Edit in the full leaderboard), and manage the admin list. Access is enforced by
+  (Edit in the full leaderboard), merge duplicate people (Merge), and manage the
+  admin list. Access is enforced by
   the database rules, not by the page. After changing `database.rules.json`, paste
   it into Firebase again and click **Publish**.
 - **Email updates:** visitors can opt in from the "Email updates" card (daily,

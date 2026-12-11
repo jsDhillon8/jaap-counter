@@ -1,5 +1,5 @@
 import { Fragment, useMemo } from "react";
-import { canonicalAffiliation } from "../affiliations.ts";
+import { affiliationColors, canonicalAffiliation } from "../affiliations.ts";
 import type { Users } from "../firebase.ts";
 import { LEADERBOARD_TOP, leaderboardIndexes } from "./leaderboardRows.ts";
 
@@ -143,7 +143,12 @@ function LeaderboardRow({ rank, entry }: { rank: number | null; entry: Leaderboa
           <div className="min-w-0" title={affiliation ? `${name} · ${affiliation}` : name}>
             <div className="truncate">{name}</div>
             {affiliation && (
-              <div className="truncate text-xs font-normal text-stone-400 dark:text-stone-400">{affiliation}</div>
+              <span
+                className="mt-0.5 inline-block max-w-full truncate rounded-full px-2 py-px align-top text-[11px] font-semibold"
+                style={affiliationColors(affiliation)}
+              >
+                {affiliation}
+              </span>
             )}
           </div>
           {isCurrentUser && (

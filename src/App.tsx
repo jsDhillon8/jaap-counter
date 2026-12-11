@@ -638,10 +638,21 @@ function BulkAdd({ onAdd }: { onAdd: (amount: number) => void }) {
   );
 }
 
+const INSTAGRAM_URL = "https://www.instagram.com/sfussa";
+
 function Footer() {
   return (
     <footer className="mt-auto flex flex-col items-center gap-2 pt-4 text-center text-xs text-stone-400 dark:text-stone-500">
-      <SsaLogo className="size-12" />
+      <a
+        href={INSTAGRAM_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        title="SFU SSA on Instagram"
+        aria-label="SFU SSA on Instagram (opens in a new tab)"
+        className="rounded-full transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+      >
+        <SsaLogo className="size-12" />
+      </a>
       <p>
         Brought to you by{" "}
         <span className="font-semibold text-amber-700 dark:text-amber-400">SFU SSA</span>
