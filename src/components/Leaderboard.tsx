@@ -1,5 +1,6 @@
-import { useMemo } from "react";
+import { Fragment, useMemo } from "react";
 import type { Users } from "../firebase.ts";
+import { leaderboardIndexes } from "./leaderboardRows.ts";
 
 interface LeaderboardEntry {
   id: string;
@@ -36,11 +37,18 @@ interface LeaderboardProps {
   loading?: boolean;
 }
 
-/** Live-sorted leaderboard rendered straight from the /users snapshot. */
+/**
+ * Live-sorted leaderboard rendered straight from the /users snapshot: the top
+ * 3, then your place with one above and one below (6 rows at most).
+ */
 export default function Leaderboard({ users, currentNameKey, loading = false }: LeaderboardProps) {
   const ranked = useMemo(
     () => rankUsers(users, currentNameKey),
     [users, currentNameKey],
+  );
+  const shown = leaderboardIndexes(
+    ranked.length,
+    ranked.findIndex((entry) => entry.isCurrentUser),
   );
 
   return (
@@ -48,12 +56,19 @@ export default function Leaderboard({ users, currentNameKey, loading = false }: 
       aria-labelledby="leaderboard-heading"
       className="rounded-3xl border border-amber-200/70 bg-white/70 p-5 shadow-sm dark:border-stone-800 dark:bg-stone-900/70"
     >
-      <h2
-        id="leaderboard-heading"
-        className="text-sm font-semibold uppercase tracking-widest text-stone-500 dark:text-stone-400"
-      >
-        Leaderboard
-      </h2>
+      <div className="flex items-baseline justify-between gap-3">
+        <h2
+          id="leaderboard-heading"
+          className="text-sm font-semibold uppercase tracking-widest text-stone-500 dark:text-stone-400"
+        >
+          Leaderboard
+        </h2>
+        {ranked.length > 0 && (
+          <span className="text-xs text-stone-400 dark:text-stone-500">
+            {formatCount(ranked.length)} {ranked.length === 1 ? "person" : "people"}
+          </span>
+        )}
+      </div>
 
       <table className="mt-3 w-full table-fixed text-left">
         <thead>
@@ -70,8 +85,11 @@ export default function Leaderboard({ users, currentNameKey, loading = false }: 
           </tr>
         </thead>
         <tbody>
-          {ranked.map((entry, i) => (
-            <LeaderboardRow key={entry.id} rank={i + 1} entry={entry} />
+          {shown.map((index, i) => (
+            <Fragment key={ranked[index].id}>
+              {i > 0 && index > shown[i - 1] + 1 && <GapRow />}
+              <LeaderboardRow rank={index + 1} entry={ranked[index]} />
+            </Fragment>
           ))}
           {ranked.length === 0 && (
             <tr>
@@ -83,6 +101,17 @@ export default function Leaderboard({ users, currentNameKey, loading = false }: 
         </tbody>
       </table>
     </section>
+  );
+}
+
+/** Marks skipped places between the top 3 and your neighbourhood. */
+function GapRow() {
+  return (
+    <tr aria-hidden="true">
+      <td colSpan={3} className="py-0.5 pl-4 text-base font-bold leading-none text-stone-400 dark:text-stone-500">
+        ⋮
+      </td>
+    </tr>
   );
 }
 

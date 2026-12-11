@@ -190,6 +190,23 @@ export const fromEmailKey = (key: string): string => key.replaceAll(",", ".");
 export const setGoal = (goal: number | null): Promise<void> =>
   goal === null ? remove(ref(requireDb(), PATHS.goal)) : set(ref(requireDb(), PATHS.goal), goal);
 
+/** Largest count an admin can set. Must match database.rules.json. */
+export const MAX_ADMIN_COUNT = 1_000_000_000;
+
+/** Set the total to an exact number (to correct mistakes). Admins only (rules). */
+export const setGlobalCount = (total: number): Promise<void> => set(ref(requireDb(), PATHS.globalCount), total);
+
+/**
+ * Set one person's count to an exact number. Admins only (rules).
+ * `adjustTotalBy`: also move the total by this much in the same atomic write
+ * (pass the difference to keep the total in step), or 0 to leave it alone.
+ */
+export function setUserCount(nameKey: string, count: number, adjustTotalBy: number): Promise<void> {
+  const changes: Record<string, unknown> = { [`${PATHS.users}/${nameKey}/count`]: count };
+  if (adjustTotalBy !== 0) changes[PATHS.globalCount] = increment(adjustTotalBy);
+  return update(ref(requireDb()), changes);
+}
+
 export const addAdmin = (email: string): Promise<void> =>
   set(ref(requireDb(), `${PATHS.admins}/${toEmailKey(email)}`), true);
 export const removeAdmin = (emailKey: string): Promise<void> =>

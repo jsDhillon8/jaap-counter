@@ -9,16 +9,21 @@
  *   4. emails each subscriber whose turn it is (daily, every 3 days or
  *      weekly) a shorter personal overview.
  *
+ * It also formats the tabs and rebuilds the Dashboard tab (stats and charts),
+ * and refreshes the Dashboard's live numbers every hour.
+ *
  * Run `setup` once. Deploy it as a web app so the unsubscribe links work.
  * `sendTestEmail` previews both emails to you without saving anything.
+ * `refreshDashboard` (also in the Sheet's "Jaap Counter" menu) reformats the
+ * tabs and rebuilds the dashboard on demand.
  * Setup steps: README.md.
  */
 
 const CONFIG = {
   firebaseUrl: "https://jaap-program-default-rtdb.firebaseio.com",
-  siteUrl: "https://harshsg1.github.io/jaap-counter/",
+  siteUrl: "https://jsdhillon8.github.io/jaap-counter/",
   timeZone: "America/Vancouver",
-  sendHour: 8, // 8 am in timeZone (Google runs it some time within that hour)
+  sendHour: 6, // 6 am in timeZone (Google runs it some time within that hour)
   topCount: 10, // admin email: most jaaps since last report
   leaderCount: 5, // all-time leaders shown in both emails
   keepSnapshotDays: 30, // older per-person snapshots are pruned (Daily totals are kept)
@@ -31,10 +36,11 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // daily run's small timing drift never skips a send.
 const DUE_SLACK_MS = 3 * 60 * 60 * 1000;
 
-const SHEETS = { settings: "Settings", daily: "Daily", snapshots: "Snapshots", subscribers: "Subscribers" };
+const SHEETS = { dashboard: "Dashboard", settings: "Settings", daily: "Daily", snapshots: "Snapshots", subscribers: "Subscribers" };
 const DAILY_HEADERS = ["Report time", "Total jaaps", "Jaaps since last report", "Active people", "New people", "Total people"];
 const SNAPSHOT_HEADERS = ["Report time", "Name key", "Name", "Organization", "Count"];
 const SUBSCRIBER_HEADERS = ["Subscription id", "Email", "Frequency", "Name key", "Subscribed", "Last sent"];
+const SETTINGS_HEADERS = ["Setting", "Value", "Notes"];
 
 /* ------------------------------------------------------------------ */
 /* Entry points (run these from the Apps Script editor)               */
@@ -46,7 +52,7 @@ function setup() {
   ensureSheet_(ss, SHEETS.daily, DAILY_HEADERS);
   ensureSheet_(ss, SHEETS.snapshots, SNAPSHOT_HEADERS);
   ensureSheet_(ss, SHEETS.subscribers, SUBSCRIBER_HEADERS);
-  const settings = ensureSheet_(ss, SHEETS.settings, ["Setting", "Value", "Notes"]);
+  const settings = ensureSheet_(ss, SHEETS.settings, SETTINGS_HEADERS);
   if (settings.getLastRow() < 2) {
     settings.getRange(2, 1, 1, 3).setValues([
       ["Send admin email when no new jaaps", "yes", "yes or no. Admins, goal and subscribers are managed on the website."],
@@ -65,6 +71,11 @@ function setup() {
     .inTimezone(CONFIG.timeZone)
     .create();
 
+  ScriptApp.getProjectTriggers()
+    .filter((t) => t.getHandlerFunction() === "refreshDashboardHourly")
+    .forEach((t) => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger("refreshDashboardHourly").timeBased().everyHours(1).create();
+
   // Check Firebase access now, so a problem shows up during setup.
   const live = fetchLive_();
   // Starting point, so the first emails can show real "since" numbers.
@@ -72,10 +83,37 @@ function setup() {
     const report = buildReport(live, null, { date: "", since: "" });
     saveSnapshot_(new Date(), live, report);
   }
+  refreshDashboard_(live);
   Logger.log(
-    `Set up. Emails go out daily at ${CONFIG.sendHour}:00 (${CONFIG.timeZone}). ` +
+    `Set up. Emails go out daily at ${CONFIG.sendHour}:00 (${CONFIG.timeZone}); the dashboard refreshes hourly. ` +
       `${live.admins.length} admin(s), ${live.subscriptions.length} subscriber(s).`,
   );
+}
+
+/** Adds a "Jaap Counter" menu to the Sheet. Runs whenever the Sheet is opened. */
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu("Jaap Counter")
+    .addItem("Refresh dashboard", "refreshDashboard")
+    .addItem("Send test email", "sendTestEmail")
+    .addToUi();
+}
+
+/**
+ * Formats the Daily, Snapshots, Subscribers and Settings tabs and rebuilds the
+ * Dashboard tab. Also runs after every morning report. Safe to run any time:
+ * it reads Firebase only for the goal, and sends nothing.
+ */
+function refreshDashboard() {
+  refreshDashboard_(undefined);
+}
+
+/**
+ * Called by the hourly timer: rebuilds the Dashboard with live numbers from
+ * Firebase. Leaves the other tabs alone; the history is saved each morning.
+ */
+function refreshDashboardHourly() {
+  buildDashboard_(fetchLiveOrNull_());
 }
 
 /** Called by the daily timer. */
@@ -150,6 +188,13 @@ function runDaily_({ test }) {
     rows.push([sub.id, sub.email, FREQUENCIES[sub.frequency] || sub.frequency, sub.nameKey || "", sub.createdAt ? new Date(sub.createdAt) : "", sentAt || ""]);
   }
   writeSubscriberState_(rows);
+
+  // 4. Dashboard. The emails have already gone out, so a problem here only gets logged.
+  try {
+    refreshDashboard_(live);
+  } catch (e) {
+    Logger.log(`Dashboard not updated: ${e.message}`);
+  }
 }
 
 function sendMail_(to, subject, htmlBody) {
@@ -323,7 +368,11 @@ function saveSnapshot_(time, live, report) {
     live.users.length,
   ]);
   const rows = live.users.map((u) => [time, u.key, u.name, u.organization, u.count]);
-  if (rows.length) snaps.getRange(snaps.getLastRow() + 1, 1, rows.length, SNAPSHOT_HEADERS.length).setValues(rows);
+  if (!rows.length) return;
+  // A range can't reach past the sheet's last row, so grow the sheet first.
+  const needed = snaps.getLastRow() + rows.length;
+  if (needed > snaps.getMaxRows()) snaps.insertRowsAfter(snaps.getMaxRows(), needed - snaps.getMaxRows());
+  snaps.getRange(snaps.getLastRow() + 1, 1, rows.length, SNAPSHOT_HEADERS.length).setValues(rows);
 }
 
 /** Drop per-person snapshot rows older than keepSnapshotDays (they're in time order). */
@@ -353,6 +402,448 @@ function writeSubscriberState_(rows) {
   const sheet = SpreadsheetApp.getActive().getSheetByName(SHEETS.subscribers);
   if (sheet.getLastRow() > 1) sheet.getRange(2, 1, sheet.getLastRow() - 1, SUBSCRIBER_HEADERS.length).clearContent();
   if (rows.length) sheet.getRange(2, 1, rows.length, SUBSCRIBER_HEADERS.length).setValues(rows);
+}
+
+/* ------------------------------------------------------------------ */
+/* Sheet formatting and dashboard                                      */
+/* ------------------------------------------------------------------ */
+
+const DATE_TIME_FORMAT = "mmm d, yyyy h:mm am/pm";
+const NUMBER_FORMAT = "#,##0";
+const SIGNED_FORMAT = "+#,##0;-#,##0;0";
+const DASH_TREND_REPORTS = 60; // reports shown in the "per day" and "over time" charts
+const DASH_TOP_PEOPLE = 10;
+const DASH_DATA_COL = 11; // column K: the charts' data, to the right of the dashboard
+const DASH_CHART_WIDTH = 490; // px; four 125 px columns
+const DASH_CHART_HEIGHT = 300;
+const DASH_PIE_COLORS = ["#d97706", "#b45309", "#f59e0b", "#92400e", "#fbbf24", "#78350f", "#fcd34d", "#a8a29e", "#57534e", "#fde68a"];
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/** Formats the tabs and rebuilds the Dashboard. `live`: Firebase data if already read. */
+function refreshDashboard_(live) {
+  formatSheets_();
+  buildDashboard_(live === undefined ? fetchLiveOrNull_() : live);
+}
+
+/** Live Firebase data, or null (the Dashboard then shows the last report's numbers). */
+function fetchLiveOrNull_() {
+  try {
+    return fetchLive_();
+  } catch (e) {
+    Logger.log(`Dashboard: couldn't read Firebase, so it shows the last report's numbers (${e.message}).`);
+    return null;
+  }
+}
+
+/* --- Data tabs ---------------------------------------------------- */
+
+function sheetStyles_() {
+  const n = NUMBER_FORMAT;
+  return [
+    { name: SHEETS.daily, headers: DAILY_HEADERS, widths: [170, 110, 180, 110, 100, 110], formats: [DATE_TIME_FORMAT, n, n, n, n, n], tab: C.accent },
+    { name: SHEETS.snapshots, headers: SNAPSHOT_HEADERS, widths: [170, 170, 190, 150, 90], formats: [DATE_TIME_FORMAT, "@", "@", "@", n], tab: "#a8a29e" },
+    { name: SHEETS.subscribers, headers: SUBSCRIBER_HEADERS, widths: [230, 250, 120, 170, 170, 170], formats: ["@", "@", "@", "@", DATE_TIME_FORMAT, DATE_TIME_FORMAT], tab: "#0f766e" },
+    { name: SHEETS.settings, headers: SETTINGS_HEADERS, widths: [300, 90, 460], formats: ["@", "@", "@"], tab: "#78716c", wrap: true },
+  ];
+}
+
+/** Header style, column widths, number formats and banded rows on every data tab. */
+function formatSheets_() {
+  const ss = SpreadsheetApp.getActive();
+  for (const style of sheetStyles_()) {
+    const sheet = ss.getSheetByName(style.name);
+    if (sheet) formatSheet_(sheet, style);
+  }
+}
+
+function formatSheet_(sheet, style) {
+  const cols = style.headers.length;
+  const rows = sheet.getMaxRows();
+  sheet.setFrozenRows(1);
+  sheet.setRowHeight(1, 32);
+  sheet
+    .getRange(1, 1, 1, cols)
+    .setFontWeight("bold")
+    .setFontColor("#ffffff")
+    .setVerticalAlignment("middle");
+  style.widths.forEach((w, i) => sheet.setColumnWidth(i + 1, w));
+  if (rows > 1) style.formats.forEach((f, i) => sheet.getRange(2, i + 1, rows - 1, 1).setNumberFormat(f));
+
+  // Re-applied every time, so it also covers rows added since.
+  sheet.getBandings().forEach((b) => b.remove());
+  sheet
+    .getRange(1, 1, rows, cols)
+    .applyRowBanding(SpreadsheetApp.BandingTheme.LIGHT_GREY, true, false)
+    .setHeaderRowColor(C.accentDark)
+    .setFirstRowColor("#ffffff")
+    .setSecondRowColor(C.bg);
+  if (style.wrap && rows > 1) sheet.getRange(2, 1, rows - 1, cols).setWrap(true).setVerticalAlignment("top");
+  sheet.setTabColor(style.tab);
+}
+
+/* --- Reading the tabs --------------------------------------------- */
+
+/** Rows of the Daily tab, oldest first. */
+function readDailyRows_() {
+  const sheet = SpreadsheetApp.getActive().getSheetByName(SHEETS.daily);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  return sheet
+    .getRange(2, 1, sheet.getLastRow() - 1, DAILY_HEADERS.length)
+    .getValues()
+    .map((r) => ({
+      time: new Date(r[0]),
+      total: Number(r[1]) || 0,
+      delta: r[2] === "" ? null : Number(r[2]) || 0,
+      active: Number(r[3]) || 0,
+      newPeople: Number(r[4]) || 0,
+      people: Number(r[5]) || 0,
+    }))
+    .filter((r) => !isNaN(r.time.getTime()))
+    .sort((a, b) => a.time - b.time);
+}
+
+/** Snapshots grouped by report, oldest first: [{ time, people: [{ key, name, organization, count }] }]. */
+function readSnapshotGroups_() {
+  const sheet = SpreadsheetApp.getActive().getSheetByName(SHEETS.snapshots);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  const groups = new Map();
+  for (const r of sheet.getRange(2, 1, sheet.getLastRow() - 1, SNAPSHOT_HEADERS.length).getValues()) {
+    const time = new Date(r[0]);
+    if (isNaN(time.getTime())) continue;
+    const t = time.getTime();
+    if (!groups.has(t)) groups.set(t, { time, people: [] });
+    groups.get(t).people.push({ key: String(r[1]), name: String(r[2] || r[1]), organization: String(r[3] || ""), count: Number(r[4]) || 0 });
+  }
+  return [...groups.values()].sort((a, b) => a.time - b.time);
+}
+
+function countSubscribers_() {
+  const sheet = SpreadsheetApp.getActive().getSheetByName(SHEETS.subscribers);
+  if (!sheet || sheet.getLastRow() < 2) return 0;
+  return sheet
+    .getRange(2, 1, sheet.getLastRow() - 1, 1)
+    .getValues()
+    .filter((r) => r[0] !== "").length;
+}
+
+/* --- Analytics ---------------------------------------------------- */
+
+/**
+ * Everything the dashboard shows, worked out from the Daily and Snapshots
+ * tabs, plus live Firebase data when there is some (`live`: fetchLive_()'s
+ * result, or null). Null if there are no reports yet. "Last N days" means the
+ * reports of the last N mornings; each report covers the day before it.
+ */
+function buildDashboardStats(daily, snapshots, live, subscriberCount, now) {
+  if (!daily.length) return null;
+  const latest = daily[daily.length - 1];
+  const end = latest.time.getTime();
+  const snap = snapshots.length ? snapshots[snapshots.length - 1] : null;
+  const snapCounts = snap ? new Map(snap.people.map((p) => [p.key, p.count])) : null;
+
+  // Right now when Firebase was readable, otherwise as of the latest report.
+  const current = live
+    ? {
+        isLive: true,
+        time: now,
+        total: live.total,
+        people: live.users.length,
+        sinceReport: Math.max(0, live.total - latest.total),
+        active: snapCounts ? live.users.filter((u) => u.count > (snapCounts.get(u.key) || 0)).length : 0,
+      }
+    : { isLive: false, time: latest.time, total: latest.total, people: latest.people, sinceReport: null, active: latest.active };
+
+  // Reports from `fromDays` back to `toDays` back (slack absorbs the timer's drift).
+  const windowSum = (fromDays, toDays) => {
+    const from = end - fromDays * DAY_MS + DUE_SLACK_MS;
+    const to = end - toDays * DAY_MS + DUE_SLACK_MS;
+    let sum = 0;
+    let reports = 0;
+    let newPeople = 0;
+    for (const r of daily) {
+      const t = r.time.getTime();
+      if (t > from && t <= to && r.delta !== null) {
+        sum += r.delta;
+        reports += 1;
+        newPeople += r.newPeople;
+      }
+    }
+    return { sum, reports, newPeople };
+  };
+  const week = windowSum(7, 0);
+  const prevWeek = windowSum(14, 7);
+  const month = windowSum(30, 0);
+  const avgPerDay = month.reports ? month.sum / month.reports : 0;
+  const weekChange = prevWeek.reports && prevWeek.sum ? (week.sum - prevWeek.sum) / prevWeek.sum : null;
+
+  const withDelta = daily.filter((r) => r.delta !== null);
+  const best = withDelta.reduce((b, r) => (!b || r.delta > b.delta ? r : b), null);
+
+  // Average jaaps by the weekday they were done on (the day before each report).
+  const byDay = WEEKDAYS.map((day) => ({ day, sum: 0, n: 0 }));
+  for (const r of withDelta) {
+    const day = formatDate_(new Date(r.time.getTime() - DAY_MS / 2), "EEE");
+    const slot = byDay.find((d) => d.day === day);
+    if (slot) {
+      slot.sum += r.delta;
+      slot.n += 1;
+    }
+  }
+
+  const goal = live ? live.goal : null;
+  let goalInfo = null;
+  if (goal) {
+    const left = Math.max(0, goal - current.total);
+    goalInfo = {
+      goal,
+      left,
+      fraction: Math.min(1, current.total / goal),
+      eta: left > 0 && avgPerDay > 0 ? new Date(current.time.getTime() + Math.ceil(left / avgPerDay) * DAY_MS) : null,
+    };
+  }
+
+  // People and organizations (live, or from the latest snapshot), compared with a week before.
+  const cutoff = current.time.getTime() - 7 * DAY_MS + DUE_SLACK_MS;
+  const older = snapshots.filter((s) => s.time.getTime() <= cutoff);
+  const weekAgo = older.length ? older[older.length - 1] : null;
+  const before = weekAgo ? new Map(weekAgo.people.map((p) => [p.key, p.count])) : null;
+  const people = (live ? live.users : snap ? snap.people : []).map((p) => ({
+    ...p,
+    week: before ? Math.max(0, p.count - (before.get(p.key) || 0)) : null,
+  }));
+
+  const orgMap = new Map();
+  for (const p of people) {
+    const name = p.organization || "Not set";
+    const org = orgMap.get(name) || { name, people: 0, total: 0, week: before ? 0 : null };
+    org.people += 1;
+    org.total += p.count;
+    if (before) org.week += p.week;
+    orgMap.set(name, org);
+  }
+
+  return {
+    latest,
+    current,
+    previousDelta: daily.length > 1 ? daily[daily.length - 2].delta : null,
+    week,
+    weekChange,
+    month,
+    avgPerDay,
+    best,
+    trend: withDelta.slice(-DASH_TREND_REPORTS),
+    weekdays: byDay.map((d) => ({ day: d.day, average: d.n ? d.sum / d.n : 0 })),
+    goal: goalInfo,
+    orgs: [...orgMap.values()].sort((a, b) => b.total - a.total || a.name.localeCompare(b.name)),
+    top: people.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, DASH_TOP_PEOPLE),
+    hasWeekAgo: Boolean(before),
+    subscriberCount,
+  };
+}
+
+/* --- Dashboard tab ------------------------------------------------ */
+
+function buildDashboard_(live) {
+  // The hourly and morning runs can overlap; only one may rebuild at a time.
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(2 * 60 * 1000)) {
+    Logger.log("Dashboard: another refresh is running; skipped.");
+    return;
+  }
+  try {
+    buildDashboardLocked_(live);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function buildDashboardLocked_(live) {
+  const ss = SpreadsheetApp.getActive();
+  const subscriberCount = live ? dedupeSubscriptions(live.subscriptions).length : countSubscribers_();
+  const stats = buildDashboardStats(readDailyRows_(), readSnapshotGroups_(), live, subscriberCount, new Date());
+
+  const sheet = ss.getSheetByName(SHEETS.dashboard) || ss.insertSheet(SHEETS.dashboard, 0);
+  if (sheet.getIndex() !== 1) {
+    ss.setActiveSheet(sheet);
+    ss.moveActiveSheet(1);
+  }
+  // Start from a blank tab every time.
+  sheet.getCharts().forEach((c) => sheet.removeChart(c));
+  sheet.getBandings().forEach((b) => b.remove());
+  sheet.getRange(1, 1, sheet.getMaxRows(), sheet.getMaxColumns()).breakApart();
+  sheet.clear();
+  sheet.setHiddenGridlines(true);
+  sheet.setTabColor(C.accentDark);
+  sheet.setFrozenRows(0);
+  for (let c = 1; c <= 8; c++) sheet.setColumnWidth(c, 125);
+  sheet.setColumnWidth(9, 40);
+  sheet.setColumnWidth(10, 40);
+  [110, 90, 100].forEach((w, i) => sheet.setColumnWidth(DASH_DATA_COL + i, w));
+
+  sheet.getRange("A1:H1").merge().setValue("Jaap Counter dashboard").setFontSize(20).setFontWeight("bold").setFontColor(C.text);
+  sheet.setRowHeight(1, 40);
+  const updated = `Updated ${formatDate_(new Date(), "MMM d, yyyy h:mm a")}`;
+  if (!stats) {
+    sheet.getRange("A2:H2").merge().setValue(`${updated} · No reports yet. Run setup first.`).setFontColor(C.muted);
+    return;
+  }
+  sheet
+    .getRange("A2:H2")
+    .merge()
+    .setValue(
+      `${updated} · ${stats.current.isLive ? "Live numbers; refreshes hourly" : "Couldn't reach Firebase, so these are the last report's numbers"}` +
+        ` · Daily charts from the morning reports (latest ${formatDate_(stats.latest.time, "MMM d, h:mm a")})`,
+    )
+    .setFontColor(C.muted);
+
+  // Stat tiles
+  const s = stats;
+  const pctOf = (part, whole) => (whole ? `${Math.round((part / whole) * 100)}%` : "");
+  const cur = s.current;
+  dashTile_(sheet, 4, 1, "Total jaaps", cur.total, `as of ${formatDate_(cur.time, cur.isLive ? "MMM d, h:mm a" : "MMM d")}`);
+  if (cur.isLive) {
+    dashTile_(
+      sheet, 4, 3, "Since last report", cur.sinceReport,
+      s.latest.delta === null ? `since ${formatDate_(s.latest.time, "MMM d, h:mm a")}` : `last report: +${fmt_(s.latest.delta)}`,
+      SIGNED_FORMAT,
+    );
+  } else {
+    dashTile_(
+      sheet, 4, 3, "Last report",
+      s.latest.delta === null ? "–" : s.latest.delta,
+      s.previousDelta === null || s.previousDelta === undefined ? "" : `report before: +${fmt_(s.previousDelta)}`,
+      SIGNED_FORMAT,
+    );
+  }
+  dashTile_(
+    sheet, 4, 5, "Last 7 days", s.week.sum,
+    s.weekChange === null ? "no earlier week to compare" : `${s.weekChange >= 0 ? "▲" : "▼"} ${Math.abs(Math.round(s.weekChange * 100))}% vs the week before`,
+  );
+  dashTile_(sheet, 4, 7, "Last 30 days", s.month.sum, `about ${fmt_(s.avgPerDay)} a day`);
+  dashTile_(sheet, 8, 1, "Best day", s.best ? s.best.delta : "–", s.best ? `report of ${formatDate_(s.best.time, "MMM d, yyyy")}` : "");
+  dashTile_(sheet, 8, 3, "People", cur.people, `+${fmt_(s.week.newPeople)} new in the last 7 days`);
+  dashTile_(sheet, 8, 5, cur.isLive ? "Active since last report" : "Active (last report)", cur.active, cur.people ? `${pctOf(cur.active, cur.people)} of everyone` : "");
+  dashTile_(sheet, 8, 7, "Email subscribers", s.subscriberCount, cur.people ? `${pctOf(s.subscriberCount, cur.people)} of people` : "");
+  sheet.setRowHeight(7, 10);
+
+  // Goal
+  const goalText = sheet.getRange("A12:H12").merge().setFontSize(11).setFontColor(C.text);
+  if (s.goal) {
+    const g = s.goal;
+    const pct = g.fraction * 100;
+    const pace = g.left === 0 ? "reached! 🎉" : g.eta ? `${fmt_(g.left)} to go · at the 30-day pace, reached around ${formatDate_(g.eta, "MMM d, yyyy")}` : `${fmt_(g.left)} to go`;
+    goalText.setValue(`Goal: ${fmt_(cur.total)} of ${fmt_(g.goal)} (${pct.toFixed(pct < 10 ? 1 : 0)}%) · ${pace}`);
+    sheet
+      .getRange("A13:H13")
+      .merge()
+      .setFormula(`=SPARKLINE(${g.fraction.toFixed(4)},{"charttype","bar";"max",1;"color1","${C.accent}"})`);
+    sheet.setRowHeight(13, 22);
+  } else {
+    goalText.setValue("No goal set. Admins can set one on the admin dashboard.").setFontColor(C.muted);
+  }
+
+  // Chart data (to the right): daily trend, then weekday averages.
+  const col = DASH_DATA_COL;
+  sheet.getRange(1, col, 1, 3).merge().setValue("Chart data (filled in by the script)").setFontColor(C.muted).setFontSize(9);
+  const trendRow = 3;
+  const trend = s.trend.map((r) => [formatDate_(r.time, "MMM d"), r.delta, r.total]);
+  dashTable_(sheet, trendRow, col, ["Report", "Jaaps", "Total"], trend, [null, NUMBER_FORMAT, NUMBER_FORMAT]);
+  const dayRow = trendRow + trend.length + 3;
+  dashTable_(sheet, dayRow, col, ["Day", "Average"], s.weekdays.map((d) => [d.day, Math.round(d.average)]), [null, NUMBER_FORMAT]);
+
+  const chartRow = 15;
+  if (trend.length) {
+    const dates = sheet.getRange(trendRow, col, trend.length + 1, 1);
+    dashChart_(sheet, Charts.ChartType.COLUMN, [sheet.getRange(trendRow, col, trend.length + 1, 2)], chartRow, 1, "Jaaps per day", { colors: [C.accent] });
+    dashChart_(sheet, Charts.ChartType.LINE, [dates, sheet.getRange(trendRow, col + 2, trend.length + 1, 1)], chartRow, 5, "Total jaaps over time", {
+      colors: [C.accentDark],
+      lineWidth: 3,
+    });
+  } else {
+    sheet.getRange(chartRow, 1, 1, 8).merge().setValue("The daily charts appear after the second morning report.").setFontColor(C.muted);
+  }
+
+  // Tables: organizations and top people.
+  const tableRow = chartRow + 16;
+  const week = (v) => (v === null ? "–" : v);
+  dashHeading_(sheet, tableRow, 1, "By organization");
+  dashTable_(
+    sheet, tableRow + 1, 1,
+    ["Organization", "People", "Jaaps", "Last 7 days"],
+    s.orgs.map((o) => [o.name, o.people, o.total, week(o.week)]),
+    [null, NUMBER_FORMAT, NUMBER_FORMAT, SIGNED_FORMAT],
+  );
+  dashHeading_(sheet, tableRow, 5, `Top ${DASH_TOP_PEOPLE} all time`);
+  dashTable_(
+    sheet, tableRow + 1, 5,
+    ["Name", "Organization", "Jaaps", "Last 7 days"],
+    s.top.map((p) => [p.name, p.organization || "Not set", p.count, week(p.week)]),
+    [null, null, NUMBER_FORMAT, SIGNED_FORMAT],
+  );
+  if (!s.hasWeekAgo) {
+    sheet.getRange(tableRow, 3, 1, 2).merge().setValue("Last 7 days: after a week of reports").setFontColor(C.muted).setFontSize(9).setHorizontalAlignment("right");
+  }
+
+  // Bottom charts: organization share and weekday pattern.
+  const bottomRow = tableRow + 2 + Math.max(s.orgs.length, s.top.length, 1) + 2;
+  if (s.orgs.length) {
+    const orgRows = s.orgs.length + 1;
+    dashChart_(
+      sheet, Charts.ChartType.PIE,
+      [sheet.getRange(tableRow + 1, 1, orgRows, 1), sheet.getRange(tableRow + 1, 3, orgRows, 1)],
+      bottomRow, 1, "Share of jaaps by organization",
+      { colors: DASH_PIE_COLORS, legend: { position: "right" }, pieHole: 0.45, sliceVisibilityThreshold: 0.02 },
+    );
+  }
+  if (trend.length) {
+    dashChart_(sheet, Charts.ChartType.COLUMN, [sheet.getRange(dayRow, col, 8, 2)], bottomRow, 5, "Average jaaps by day of the week", { colors: [C.accentDark] });
+  }
+}
+
+/** A stat tile two columns wide and three rows tall: label, big value, note. */
+function dashTile_(sheet, row, col, label, value, note, numberFormat) {
+  const box = sheet.getRange(row, col, 3, 2).setBackground(C.soft);
+  sheet.getRange(row, col, 1, 2).merge().setValue(label.toUpperCase()).setFontSize(8).setFontWeight("bold").setFontColor(C.muted).setVerticalAlignment("bottom");
+  const v = sheet.getRange(row + 1, col, 1, 2).merge().setValue(value).setFontSize(20).setFontWeight("bold").setFontColor(C.accentDark).setHorizontalAlignment("left");
+  if (typeof value === "number") v.setNumberFormat(numberFormat || NUMBER_FORMAT);
+  sheet.getRange(row + 2, col, 1, 2).merge().setValue(note || "").setFontSize(9).setFontColor(C.muted).setVerticalAlignment("top");
+  sheet.setRowHeight(row + 1, 34);
+  // Thick white edges make the tiles look separate.
+  box.setBorder(true, true, true, true, null, null, "#ffffff", SpreadsheetApp.BorderStyle.SOLID_THICK);
+}
+
+function dashHeading_(sheet, row, col, text) {
+  sheet.getRange(row, col, 1, 2).merge().setValue(text.toUpperCase()).setFontSize(9).setFontWeight("bold").setFontColor(C.muted);
+}
+
+/** A small table with a coloured header and banded rows. `formats[i]` is per column (null = as is). */
+function dashTable_(sheet, row, col, headers, rows, formats) {
+  sheet.getRange(row, col, 1, headers.length).setValues([headers]).setFontWeight("bold").setFontColor("#ffffff").setBackground(C.accentDark);
+  if (!rows.length) return;
+  const body = sheet.getRange(row + 1, col, rows.length, headers.length).setValues(rows).setFontColor(C.text);
+  rows.forEach((_, i) => sheet.getRange(row + 1 + i, col, 1, headers.length).setBackground(i % 2 ? C.bg : "#ffffff"));
+  (formats || []).forEach((f, i) => {
+    if (f) sheet.getRange(row + 1, col + i, rows.length, 1).setNumberFormat(f).setHorizontalAlignment("right");
+  });
+  body.setBorder(null, null, true, null, null, null, C.border, SpreadsheetApp.BorderStyle.SOLID);
+}
+
+/** An embedded chart in the app's colours. The first range is the labels. */
+function dashChart_(sheet, type, ranges, row, col, title, options) {
+  let builder = sheet.newChart().setChartType(type).setNumHeaders(1).setPosition(row, col, 0, 0);
+  ranges.forEach((r) => (builder = builder.addRange(r)));
+  const all = {
+    title,
+    titleTextStyle: { color: C.text, fontSize: 13, bold: true },
+    width: DASH_CHART_WIDTH,
+    height: DASH_CHART_HEIGHT,
+    legend: { position: "none" },
+    backgroundColor: "#ffffff",
+    vAxis: { format: "#,##0", minValue: 0, gridlines: { color: "#f5f5f4" } },
+    ...options,
+  };
+  Object.keys(all).forEach((k) => (builder = builder.setOption(k, all[k])));
+  sheet.insertChart(builder.build());
 }
 
 /* ------------------------------------------------------------------ */
@@ -656,7 +1147,7 @@ function renderEmail(r, config) {
     ),
   );
 
-  const footer = `You get this because you're an admin. Manage admins and the goal on the <a href="${config.siteUrl}admin.html" style="color:${C.muted}">admin dashboard</a>.`;
+  const footer = `You get this because you're an admin. Manage admins and the goal on the <a href="${config.siteUrl}#/admin" style="color:${C.muted}">admin dashboard</a>.`;
   return shell_("Jaap Counter · Admin report", r.labels.date, parts, footer, config);
 }
 

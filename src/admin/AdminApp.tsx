@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import type { User } from "firebase/auth";
 import { SsaLogo, ThemeSwitch, useTheme } from "../components/shared.tsx";
 import {
@@ -7,8 +7,11 @@ import {
   addAdmin,
   db,
   fromEmailKey,
+  MAX_ADMIN_COUNT,
   removeAdmin,
+  setGlobalCount,
   setGoal,
+  setUserCount,
   subscribe,
   toEmailKey,
   type Admins,
@@ -95,7 +98,7 @@ function useFlash(): readonly [ReactNode, (ok: boolean, text: string) => void] {
 
 const errorText = (err: unknown): string =>
   /permission/i.test(errorMessage(err) || errorCode(err) || "")
-    ? "Firebase refused that. Is this account still an admin?"
+    ? "Firebase refused that. Check that this account is still an admin and that the latest database rules are published."
     : errorMessage(err) || "Something went wrong.";
 
 /* ------------------------------------------------------------------ */
@@ -210,6 +213,167 @@ function GoalCard({ goal, total }: { goal: number | null; total: number | null |
       </form>
       {flashNode}
     </Card>
+  );
+}
+
+/** A whole number from 0 to MAX_ADMIN_COUNT typed with or without commas, else null. */
+function parseCount(text: string): number | null {
+  const cleaned = text.replace(/[,\s]/g, "");
+  if (!/^\d+$/.test(cleaned)) return null;
+  const n = Number(cleaned);
+  return n <= MAX_ADMIN_COUNT ? n : null;
+}
+
+const countHint = `Enter a whole number from 0 to ${fmt(MAX_ADMIN_COUNT)}.`;
+
+/** Set the Universal count to an exact number, to correct a mistake. */
+function TotalCard({ total, users }: { total: number | null | undefined; users: Users | null | undefined }) {
+  const [value, setValue] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [flashNode, flash] = useFlash();
+  const current = Number(total || 0);
+  const peopleSum = rankUsers(users).reduce((sum, p) => sum + p.count, 0);
+
+  const save = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const n = parseCount(value);
+    if (n === null) {
+      flash(false, countHint);
+      return;
+    }
+    if (n === current) {
+      flash(false, "That's already the total.");
+      return;
+    }
+    if (!window.confirm(`Change the Universal count from ${fmt(current)} to ${fmt(n)}? People's own counts stay the same.`)) return;
+    setSaving(true);
+    try {
+      await setGlobalCount(n);
+      setValue("");
+      flash(true, `Total set to ${fmt(n)}.`);
+    } catch (err) {
+      flash(false, errorText(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Card title="Universal count" footer="For correcting mistakes. To fix one person's count, use Edit in the full leaderboard.">
+      <p className="text-sm text-stone-700 dark:text-stone-200">
+        Now <span className="font-semibold tabular-nums">{fmt(current)}</span>
+        <span className="text-stone-500 dark:text-stone-400"> · everyone's counts add up to {fmt(peopleSum)}</span>
+      </p>
+      <form onSubmit={save} className="mt-3 flex flex-wrap gap-2">
+        <label htmlFor="total-input" className="sr-only">
+          New total
+        </label>
+        <input
+          id="total-input"
+          inputMode="numeric"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          placeholder="New total"
+          className={`${inputClass} min-w-40`}
+        />
+        <button type="submit" disabled={saving || value.trim() === ""} className={buttonClass}>
+          Set total
+        </button>
+        {peopleSum !== current && (
+          <button type="button" onClick={() => setValue(String(peopleSum))} disabled={saving} className={quietButtonClass}>
+            Use {fmt(peopleSum)}
+          </button>
+        )}
+      </form>
+      {flashNode}
+    </Card>
+  );
+}
+
+/** Inline form under a leaderboard row: set this person's count. */
+function EditCountForm({ person, onClose, onSaved }: { person: RankedUser; onClose: () => void; onSaved: (text: string) => void }) {
+  const [value, setValue] = useState(String(person.count));
+  const [adjustTotal, setAdjustTotal] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    inputRef.current?.select();
+  }, []);
+
+  const n = parseCount(value);
+  // Against the live count, so a jaap done meanwhile isn't lost from the total.
+  const diff = n === null ? 0 : n - person.count;
+  const signed = (d: number) => `${d > 0 ? "+" : "−"}${fmt(Math.abs(d))}`;
+
+  const save = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (n === null) {
+      setError(countHint);
+      return;
+    }
+    if (diff === 0) {
+      onClose();
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      await setUserCount(person.key, n, adjustTotal ? diff : 0);
+      onSaved(`${person.name}: ${fmt(person.count)} → ${fmt(n)}${adjustTotal ? `, total ${signed(diff)}` : ""}.`);
+    } catch (err) {
+      setError(errorText(err));
+      setSaving(false);
+    }
+  };
+
+  const id = `edit-count-${person.key}`;
+  return (
+    <form
+      onSubmit={save}
+      onKeyDown={(e) => e.key === "Escape" && onClose()}
+      className="flex flex-col gap-2 rounded-xl bg-amber-50 p-3 dark:bg-stone-800"
+    >
+      <label htmlFor={id} className="text-xs font-medium text-stone-600 dark:text-stone-300">
+        Jaaps for {person.name}
+      </label>
+      <div className="flex flex-wrap gap-2">
+        <input
+          ref={inputRef}
+          id={id}
+          inputMode="numeric"
+          value={value}
+          onChange={(e) => {
+            setValue(e.target.value);
+            setError("");
+          }}
+          disabled={saving}
+          className={`${inputClass} min-w-32`}
+        />
+        <button type="submit" disabled={saving || n === null} className={buttonClass}>
+          {saving ? "Saving…" : "Save"}
+        </button>
+        <button type="button" onClick={onClose} disabled={saving} className={quietButtonClass}>
+          Cancel
+        </button>
+      </div>
+      <label className="flex items-center gap-2 text-xs text-stone-600 dark:text-stone-300">
+        <input
+          type="checkbox"
+          checked={adjustTotal}
+          onChange={(e) => setAdjustTotal(e.target.checked)}
+          disabled={saving}
+          className="size-4 accent-amber-600"
+        />
+        Also change the Universal count by the same amount{diff !== 0 && ` (${signed(diff)})`}
+      </label>
+      {error && (
+        <p role="alert" className="text-sm text-red-700 dark:text-red-400">
+          {error}
+        </p>
+      )}
+    </form>
   );
 }
 
@@ -335,6 +499,8 @@ interface LeaderboardCardProps {
 function LeaderboardCard({ users, org, onOrgChange, cardRef }: LeaderboardCardProps) {
   const [query, setQuery] = useState("");
   const [now] = useState(() => Date.now());
+  const [editing, setEditing] = useState<string | null>(null);
+  const [flashNode, flash] = useFlash();
 
   const ranked = rankUsers(users);
   const orgs = [...new Set(ranked.map((p) => p.org))].sort((a, b) => a.localeCompare(b));
@@ -391,11 +557,15 @@ function LeaderboardCard({ users, org, onOrgChange, cardRef }: LeaderboardCardPr
               <th scope="col" className="py-2 font-medium">Name</th>
               <th scope="col" className="w-20 py-2 text-right font-medium">Jaaps</th>
               <th scope="col" className="hidden w-28 py-2 pl-3 text-right font-medium sm:table-cell">Last active</th>
+              <th scope="col" className="w-14 py-2">
+                <span className="sr-only">Edit</span>
+              </th>
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-100 dark:divide-stone-800">
             {shown.map((p) => (
-              <tr key={p.key}>
+              <Fragment key={p.key}>
+              <tr className={editing === p.key ? "bg-amber-50 dark:bg-stone-800" : ""}>
                 <td className="py-2 tabular-nums text-stone-400 dark:text-stone-500">{p.rank}</td>
                 <td className="py-2 pr-2">
                   <div className="truncate text-stone-800 dark:text-stone-100" title={p.name}>
@@ -410,7 +580,33 @@ function LeaderboardCard({ users, org, onOrgChange, cardRef }: LeaderboardCardPr
                 <td className="hidden py-2 pl-3 text-right text-xs text-stone-500 sm:table-cell dark:text-stone-400">
                   {timeAgo(p.updatedAt, now)}
                 </td>
+                <td className="py-2 text-right">
+                  <button
+                    type="button"
+                    onClick={() => setEditing(editing === p.key ? null : p.key)}
+                    aria-expanded={editing === p.key}
+                    aria-label={`Edit ${p.name}'s jaaps`}
+                    className="text-xs font-medium text-amber-700 hover:underline dark:text-amber-400"
+                  >
+                    Edit
+                  </button>
+                </td>
               </tr>
+              {editing === p.key && (
+                <tr>
+                  <td colSpan={5} className="pb-3">
+                    <EditCountForm
+                      person={p}
+                      onClose={() => setEditing(null)}
+                      onSaved={(text) => {
+                        setEditing(null);
+                        flash(true, text);
+                      }}
+                    />
+                  </td>
+                </tr>
+              )}
+              </Fragment>
             ))}
           </tbody>
         </table>
@@ -420,6 +616,7 @@ function LeaderboardCard({ users, org, onOrgChange, cardRef }: LeaderboardCardPr
           </p>
         )}
       </div>
+      {flashNode}
     </Card>
     </div>
   );
@@ -577,6 +774,7 @@ function Dashboard({ user }: { user: User }) {
   return (
     <div className="flex flex-col gap-4">
       <Overview total={total.value} users={users.value} subscriptions={subscriptions.value} />
+      <TotalCard total={total.value} users={users.value} />
       <GoalCard goal={goal.value || null} total={total.value} />
       <OrgLeaderboardCard users={users.value} selected={orgFilter} onSelect={pickOrg} />
       <LeaderboardCard users={users.value} org={orgFilter} onOrgChange={setOrgFilter} cardRef={leaderboardRef} />
@@ -588,6 +786,14 @@ function Dashboard({ user }: { user: User }) {
 export default function AdminApp() {
   const { theme, toggleTheme } = useTheme();
   const user = useAuthUser();
+
+  useEffect(() => {
+    const previous = document.title;
+    document.title = "Admin · Jaap Counter";
+    return () => {
+      document.title = previous;
+    };
+  }, []);
 
   return (
     <div className="min-h-dvh bg-[#FAF7F2] text-stone-800 dark:bg-stone-950 dark:text-stone-100">

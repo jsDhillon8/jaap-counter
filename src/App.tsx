@@ -641,9 +641,6 @@ function Footer() {
         Brought to you by{" "}
         <span className="font-semibold text-amber-700 dark:text-amber-400">SFU SSA</span>
       </p>
-      <a href={`${import.meta.env.BASE_URL}admin.html`} className="hover:text-stone-600 hover:underline dark:hover:text-stone-300">
-        Admin
-      </a>
     </footer>
   );
 }

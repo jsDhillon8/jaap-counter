@@ -6,7 +6,7 @@
     "globalCount": {
       ".read": true,
       ".write": "newData.exists()",
-      ".validate": "newData.isNumber() && newData.val() > (data.exists() ? data.val() : 0) && newData.val() <= (data.exists() ? data.val() : 0) + 1080 && newData.parent().child('lastJaapBy').isString() && newData.val() - (data.exists() ? data.val() : 0) === newData.parent().child('users').child(newData.parent().child('lastJaapBy').val()).child('count').val() - (root.child('users').child(newData.parent().child('lastJaapBy').val()).child('count').exists() ? root.child('users').child(newData.parent().child('lastJaapBy').val()).child('count').val() : 0)"
+      ".validate": "((auth != null && auth.token.email_verified == true && root.child('admins').child(auth.token.email.toLowerCase().replace('.', ',')).val() == true) && newData.isNumber() && newData.val() >= 0 && newData.val() <= 1000000000 && newData.val() % 1 == 0) || (newData.isNumber() && newData.val() > (data.exists() ? data.val() : 0) && newData.val() <= (data.exists() ? data.val() : 0) + 1080 && newData.parent().child('lastJaapBy').isString() && newData.val() - (data.exists() ? data.val() : 0) === newData.parent().child('users').child(newData.parent().child('lastJaapBy').val()).child('count').val() - (root.child('users').child(newData.parent().child('lastJaapBy').val()).child('count').exists() ? root.child('users').child(newData.parent().child('lastJaapBy').val()).child('count').val() : 0))"
     },
 
     "lastJaapBy": {
@@ -67,7 +67,7 @@
           ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 40"
         },
         "count": {
-          ".validate": "newData.isNumber() && (newData.val() === (data.exists() ? data.val() : 0) || (newData.val() > (data.exists() ? data.val() : 0) && newData.val() <= (data.exists() ? data.val() : 0) + 1080 && newData.val() - (data.exists() ? data.val() : 0) === newData.parent().parent().parent().child('globalCount').val() - (root.child('globalCount').exists() ? root.child('globalCount').val() : 0)))"
+          ".validate": "((auth != null && auth.token.email_verified == true && root.child('admins').child(auth.token.email.toLowerCase().replace('.', ',')).val() == true) && newData.isNumber() && newData.val() >= 0 && newData.val() <= 1000000000 && newData.val() % 1 == 0) || (newData.isNumber() && (newData.val() === (data.exists() ? data.val() : 0) || (newData.val() > (data.exists() ? data.val() : 0) && newData.val() <= (data.exists() ? data.val() : 0) + 1080 && newData.val() - (data.exists() ? data.val() : 0) === newData.parent().parent().parent().child('globalCount').val() - (root.child('globalCount').exists() ? root.child('globalCount').val() : 0))))"
         },
         "updatedAt": {
           ".validate": "newData.val() === now"

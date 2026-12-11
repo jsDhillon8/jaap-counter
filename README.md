@@ -13,7 +13,7 @@ npm install
 npm run dev
 ```
 
-The Firebase config is in `src/firebase.js`. Database security rules are in
+The Firebase config is in `src/firebase.ts`. Database security rules are in
 `database.rules.json`; paste them into Firebase console → Realtime Database →
 Rules.
 
@@ -36,9 +36,12 @@ Every push to `main` builds the site and publishes it to GitHub Pages
 
 ## Admin dashboard and email updates
 
-- **Admin dashboard:** `admin.html` (linked as "Admin" in the footer). Admins sign
-  in with Google to set the goal and manage the admin list. Access is enforced by
-  the database rules, not by the page.
+- **Admin dashboard:** open `#/admin` on the site (e.g. `…/jaap-counter/#/admin`).
+  It isn't linked from the counter page. Admins sign
+  in with Google to set the goal, correct the Universal count or anyone's jaaps
+  (Edit in the full leaderboard), and manage the admin list. Access is enforced by
+  the database rules, not by the page. After changing `database.rules.json`, paste
+  it into Firebase again and click **Publish**.
 - **Email updates:** visitors can opt in from the "Email updates" card (daily,
   every 3 days or weekly). Admins get a fuller daily report. Both are sent by a
   Google Apps Script. See [scripts/daily-email/README.md](scripts/daily-email/README.md)

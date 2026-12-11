@@ -12,9 +12,14 @@ A Google Apps Script, attached to a Google Sheet. Every morning (8–9 am Pacifi
    progress, and the top 5. Every one has an unsubscribe link.
 3. **Saves a snapshot** of everyone's count to the Sheet, which is used to work out
    the "since" numbers.
+4. **Refreshes the Dashboard tab:** formats every tab and rebuilds the stats and charts.
+
+The Dashboard's numbers (total, people, organizations, top 10, goal) also refresh
+**every hour** with live numbers from Firebase. The daily charts and the history
+tabs change only with the morning report.
 
 The admin list and the goal are managed on the **admin dashboard**
-(`…/jaap-counter/admin.html`). Subscriber emails live in a private part of the
+(`…/jaap-counter/#/admin`). Subscriber emails live in a private part of the
 database that only admins and this script can read.
 
 ## One-time setup
@@ -72,12 +77,24 @@ Done. The Sheet now has these tabs:
 
 | Tab | What's in it |
 |---|---|
+| **Dashboard** | Stat tiles (total, last report, last 7 and 30 days, best day, people, active, subscribers), goal progress, and charts: jaaps per day, total over time, share by organization, and average by day of the week. Also tables by organization and the top 10. Rebuilt every morning: don't edit it by hand |
 | **Daily** | One row per morning: total, jaaps since the day before, people |
 | **Snapshots** | Everyone's count each morning (the last 30 days) |
 | **Subscribers** | Who's subscribed, how often, and when they last got an email |
 | **Settings** | `Send admin email when no new jaaps`: set it to `no` to skip quiet days |
 
 ## Good to know
+
+- **Turning on the hourly refresh** (if you set the script up before it existed):
+  paste the new `Code.gs`, save, then choose **`setup`** and click **Run**. That
+  adds the hourly timer next to the morning one; your data and emails are
+  unchanged.
+- **Refreshing the dashboard:** it updates itself every hour. To update it now,
+  use the **Jaap Counter → Refresh dashboard** menu in the Sheet (it appears after
+  you reload the Sheet), or run `refreshDashboard` in Apps Script. It sends no
+  email. The first time, Google may ask you to approve the script again.
+- **"Last 7 days" and the daily charts** need a few mornings of reports before they
+  fill in.
 
 - **Sending limit:** a regular Gmail account can send to about **100 people a day**
   (a Google Workspace account about 1,500). Admins are emailed first. If the limit is
@@ -90,7 +107,8 @@ Done. The Sheet now has these tabs:
   app changed, go to **Deploy → Manage deployments → Edit (pencil) → Version: New
   version → Deploy**.
 - **Stopping all emails:** in Apps Script open **Triggers** (the alarm-clock icon)
-  and delete `sendDailyReport`.
+  and delete `sendDailyReport`. To stop the hourly dashboard refresh, delete
+  `refreshDashboardHourly` there. Running `setup` again brings both back.
 
 ## Troubleshooting
 
