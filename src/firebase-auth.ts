@@ -5,6 +5,7 @@ import {
   connectAuthEmulator,
   getAuth,
   onAuthStateChanged,
+  signInWithCredential,
   signInWithPopup,
   signOut,
   type Auth,
@@ -45,4 +46,12 @@ export function signInWithGoogle(): Promise<UserCredential> {
   return signInWithPopup(requireAuth(), provider);
 }
 
-export const signOutAdmin = (): Promise<void> => signOut(requireAuth());
+/** Sign in to Firebase with the ID token from Google's own sign-in button. */
+export function signInWithGoogleIdToken(idToken: string): Promise<UserCredential> {
+  return signInWithCredential(requireAuth(), GoogleAuthProvider.credential(idToken));
+}
+
+export const signOutAdmin = (): Promise<void> => {
+  window.google?.accounts.id.disableAutoSelect(); // don't silently pick the same account next time
+  return signOut(requireAuth());
+};

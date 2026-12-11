@@ -43,6 +43,10 @@ Every push to `main` builds the site and publishes it to GitHub Pages
   admin list. Access is enforced by
   the database rules, not by the page. After changing `database.rules.json`, paste
   it into Firebase again and click **Publish**.
+  Admin sign-in uses Google's own sign-in button, so it works in Safari and
+  Brave on iPhone. It needs the Web client ID in `GOOGLE_WEB_CLIENT_ID`
+  (`src/firebase.ts`), and the site's address added as an authorized JavaScript
+  origin for that client in Google Cloud console → Credentials.
 - **Email updates:** visitors can opt in from the "Email updates" card (daily,
   every 3 days or weekly). Admins get a fuller daily report. Both are sent by a
   Google Apps Script. See [scripts/daily-email/README.md](scripts/daily-email/README.md)

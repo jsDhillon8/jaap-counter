@@ -30,6 +30,15 @@ const firebaseConfig = {
 };
 /* ================================================================== */
 
+/**
+ * Admin sign-in uses Google's own "Sign in with Google" button, which works in
+ * Safari and Brave on iPhone (Firebase's popup there can't hand the sign-in
+ * back across sites). Paste the Web client ID from Firebase console →
+ * Authentication → Sign-in method → Google → Web SDK configuration.
+ * Empty: falls back to Firebase's popup sign-in.
+ */
+export const GOOGLE_WEB_CLIENT_ID = "552652597198-vhb5p5pl83pk43po5ps3ilr91k8cn5vb.apps.googleusercontent.com";
+
 // Local testing without a real project: `npm run dev:emulator`
 // (sets VITE_FIREBASE_EMULATOR=true and expects `npm run emulator` running).
 const USE_EMULATOR = import.meta.env.VITE_FIREBASE_EMULATOR === "true";

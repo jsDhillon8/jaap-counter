@@ -1,9 +1,11 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import type { User } from "firebase/auth";
-import { SsaLogo, ThemeSwitch, useTheme } from "../components/shared.tsx";
+import { SsaLogo, ThemeSwitch, useTheme, type Theme } from "../components/shared.tsx";
+import { loadGoogleIdentity } from "../google-identity.ts";
 import {
   EMAIL_FREQUENCIES,
   PATHS,
+  GOOGLE_WEB_CLIENT_ID,
   addAdmin,
   db,
   fromEmailKey,
@@ -22,7 +24,7 @@ import {
 } from "../firebase.ts";
 import { affiliationColors, canonicalAffiliation } from "../affiliations.ts";
 import { errorCode, errorMessage } from "../errors.ts";
-import { signInWithGoogle, signOutAdmin, watchAuth } from "../firebase-auth.ts";
+import { signInWithGoogle, signInWithGoogleIdToken, signOutAdmin, watchAuth } from "../firebase-auth.ts";
 
 const COUNTER_URL = import.meta.env.BASE_URL; // the main counter page
 // The Google Sheet the Apps Script writes to (Dashboard, Daily, Snapshots, Subscribers).
@@ -954,35 +956,114 @@ function AdminsCard({ admins, myEmail }: { admins: Admins | null | undefined; my
 /* Page                                                                */
 /* ------------------------------------------------------------------ */
 
-function SignIn() {
-  const [error, setError] = useState("");
+/** Turns a sign-in failure into a message for the admin. */
+function signInErrorText(err: unknown): string {
+  const code = errorCode(err);
+  if (code === "auth/popup-blocked") return "Your browser blocked the sign-in window. Allow pop-ups for this site and try again.";
+  if (code === "auth/unauthorized-domain")
+    return "This website isn't allowed to sign in yet. Add it under Firebase → Authentication → Settings → Authorized domains.";
+  if (code === "auth/invalid-credential")
+    return "Firebase didn't accept the Google sign-in. Check that GOOGLE_WEB_CLIENT_ID in src/firebase.ts is the Web client ID from Firebase → Authentication → Google.";
+  return errorMessage(err) || "Couldn't sign in.";
+}
+
+/**
+ * Google's own "Sign in with Google" button. Google hands back an ID token on
+ * this page, which then signs in to Firebase, so nothing has to cross from
+ * firebaseapp.com (what Safari and Brave on iPhone block).
+ */
+function GoogleButton({ theme, onError }: { theme: Theme; onError: (text: string) => void }) {
+  const holder = useRef<HTMLDivElement>(null);
+  const [ready, setReady] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const onErrorRef = useRef(onError);
+  useEffect(() => {
+    onErrorRef.current = onError;
+  }, [onError]);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadGoogleIdentity()
+      .then((id) => {
+        if (cancelled || !holder.current) return;
+        id.initialize({
+          client_id: GOOGLE_WEB_CLIENT_ID,
+          ux_mode: "popup",
+          itp_support: true,
+          use_fedcm_for_button: true,
+          callback: async ({ credential }) => {
+            if (!credential) return onErrorRef.current("Google didn't return a sign-in. Try again.");
+            setBusy(true);
+            onErrorRef.current("");
+            try {
+              await signInWithGoogleIdToken(credential);
+            } catch (err) {
+              onErrorRef.current(signInErrorText(err));
+              setBusy(false);
+            }
+          },
+        });
+        holder.current.replaceChildren();
+        id.renderButton(holder.current, {
+          type: "standard",
+          theme: theme === "dark" ? "filled_black" : "outline",
+          size: "large",
+          shape: "pill",
+          text: "signin_with",
+          logo_alignment: "left",
+        });
+        setReady(true);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) onErrorRef.current(errorMessage(err) || "Couldn't load Google sign-in.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [theme]);
+
+  return (
+    <div className="mt-4">
+      <div ref={holder} className={busy ? "pointer-events-none opacity-60" : ""} />
+      {!ready && <p className="text-sm text-stone-500 dark:text-stone-400">Loading Google sign-in…</p>}
+      {busy && <p className="mt-2 text-sm text-stone-500 dark:text-stone-400">Signing in…</p>}
+    </div>
+  );
+}
+
+/** Fallback when no Web client ID is set: Firebase's popup (fails on iPhone Safari/Brave). */
+function PopupButton({ onError }: { onError: (text: string) => void }) {
   const [busy, setBusy] = useState(false);
   const go = async () => {
-    setError("");
+    onError("");
     setBusy(true);
     try {
       await signInWithGoogle();
     } catch (err) {
       const code = errorCode(err);
-      if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") return;
-      setError(
-        code === "auth/popup-blocked"
-          ? "Your browser blocked the sign-in window. Allow pop-ups for this site and try again."
-          : code === "auth/unauthorized-domain"
-            ? "This website isn't allowed to sign in yet. Add it under Firebase → Authentication → Settings → Authorized domains."
-            : errorMessage(err) || "Couldn't sign in.",
-      );
+      if (code !== "auth/popup-closed-by-user" && code !== "auth/cancelled-popup-request") onError(signInErrorText(err));
     } finally {
       setBusy(false);
     }
   };
   return (
+    <button type="button" onClick={go} disabled={busy} className={`${buttonClass} mt-4`}>
+      {busy ? "Signing in…" : "Sign in with Google"}
+    </button>
+  );
+}
+
+function SignIn({ theme }: { theme: Theme }) {
+  const [error, setError] = useState("");
+  return (
     <Card title="Sign in">
       <p className="text-sm text-stone-600 dark:text-stone-300">Sign in with the Google account that's on the admin list.</p>
-      <button type="button" onClick={go} disabled={busy} className={`${buttonClass} mt-4`}>
-        {busy ? "Signing in…" : "Sign in with Google"}
-      </button>
-      {error && <p className="mt-3 text-sm text-red-700 dark:text-red-400">{error}</p>}
+      {GOOGLE_WEB_CLIENT_ID ? <GoogleButton theme={theme} onError={setError} /> : <PopupButton onError={setError} />}
+      {error && (
+        <p role="alert" className="mt-3 text-sm text-red-700 dark:text-red-400">
+          {error}
+        </p>
+      )}
     </Card>
   );
 }
@@ -1086,7 +1167,7 @@ export default function AdminApp() {
         ) : user === undefined ? (
           <p className="text-center text-sm text-stone-500 dark:text-stone-400">Loading…</p>
         ) : user === null ? (
-          <SignIn />
+          <SignIn theme={theme} />
         ) : (
           <Dashboard key={user.uid} user={user} />
         )}
