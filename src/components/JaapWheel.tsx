@@ -261,7 +261,7 @@ export default function JaapWheel({ onComplete, pulsing = false, total = 0, goal
       <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
         <span className="text-2xl font-bold tracking-tight text-amber-700 dark:text-amber-400">+1 Jaap</span>
         <span className="mt-1 text-xs text-stone-500 dark:text-stone-400">
-          {dragging ? "Keep going…" : "Slide the dot around"}
+          {dragging ? "Keep going…" : "Slide the bead around"}
         </span>
       </div>
 
