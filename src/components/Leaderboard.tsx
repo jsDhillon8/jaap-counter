@@ -1,6 +1,6 @@
 import { Fragment, useMemo } from "react";
 import type { Users } from "../firebase.ts";
-import { leaderboardIndexes } from "./leaderboardRows.ts";
+import { LEADERBOARD_TOP, leaderboardIndexes } from "./leaderboardRows.ts";
 
 interface LeaderboardEntry {
   id: string;
@@ -39,7 +39,8 @@ interface LeaderboardProps {
 
 /**
  * Live-sorted leaderboard rendered straight from the /users snapshot: the top
- * 3, then your place with one above and one below (6 rows at most).
+ * 5, plus your own row if you're below that. Your row has no place number, so
+ * you see your count next to the top 5 but not your overall rank.
  */
 export default function Leaderboard({ users, currentNameKey, loading = false }: LeaderboardProps) {
   const ranked = useMemo(
@@ -88,7 +89,7 @@ export default function Leaderboard({ users, currentNameKey, loading = false }: 
           {shown.map((index, i) => (
             <Fragment key={ranked[index].id}>
               {i > 0 && index > shown[i - 1] + 1 && <GapRow />}
-              <LeaderboardRow rank={index + 1} entry={ranked[index]} />
+              <LeaderboardRow rank={index < LEADERBOARD_TOP ? index + 1 : null} entry={ranked[index]} />
             </Fragment>
           ))}
           {ranked.length === 0 && (
@@ -104,7 +105,7 @@ export default function Leaderboard({ users, currentNameKey, loading = false }: 
   );
 }
 
-/** Marks skipped places between the top 3 and your neighbourhood. */
+/** Separates the top 5 from your own row below them. */
 function GapRow() {
   return (
     <tr aria-hidden="true">
@@ -115,7 +116,8 @@ function GapRow() {
   );
 }
 
-function LeaderboardRow({ rank, entry }: { rank: number; entry: LeaderboardEntry }) {
+/** `rank` is null for your own row below the top 5: its place isn't shown. */
+function LeaderboardRow({ rank, entry }: { rank: number | null; entry: LeaderboardEntry }) {
   const { name, affiliation, count, isCurrentUser } = entry;
 
   return (
